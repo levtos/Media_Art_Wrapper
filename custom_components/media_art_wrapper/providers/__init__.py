@@ -37,6 +37,7 @@ from ..const import (
 )
 from .base import ArtworkProvider, ArtworkQuery, ArtworkResult
 from .aebn import AEBNProvider
+from .battlenet import BattleNetProvider
 from .fanart import FanartTvProvider
 from .igdb import IGDBProvider
 from .itunes import ITunesProvider
@@ -79,6 +80,7 @@ def build_provider_instances(options: dict[str, Any]) -> dict[str, ArtworkProvid
             options.get(CONF_IGDB_CLIENT_SECRET, ""),
         ),
         "steamgriddb": SteamGridDBProvider(options.get(CONF_STEAMGRIDDB_API_KEY, "")),
+        "battlenet": BattleNetProvider(),
         "steam": SteamProvider(),
         "tvmaze": TVMazeProvider(),
         "fanart": FanartTvProvider(options.get(CONF_FANART_API_KEY, "")),

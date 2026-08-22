@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.2.1 (2026-08-23)
+
+### New Features
+- Added the public `async_resolve_game_artwork()` bridge so source integrations can reuse the configured gaming provider chain without duplicating provider logic.
+- Game sources now prefer IGDB → SteamGridDB → Battle.net → Steam artwork; native Discord artwork is retained as a fallback when no game provider matches.
+- Restored the no-key Blizzard provider for known titles, including Hearthstone, so Blizzard games do not depend on Steam or API credentials.
+
+### Housekeeping
+- Documented the actual gaming providers and removed the stale Battle.net-only README claim.
+- Manifest version: 3.2.1.
+
 ## 3.2.0 (2026-04-16)
 
 ### Bug Fixes
