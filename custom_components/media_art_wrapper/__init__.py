@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CATEGORY_AUTO,
+    CATEGORY_GAMING,
     CONF_ARTWORK_HEIGHT,
     CONF_ARTWORK_SIZE,
     CONF_ARTWORK_WIDTH,
@@ -409,9 +410,16 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
                     self._sensor_attrs(self._sensor_discord_game),
                 )
 
-                # §2.3 prio 1 — native artwork pass-through.
+                # Generic sources use §2.3 prio 1 native pass-through.  Game
+                # sources are intentionally database-first: a Discord asset
+                # can be an app-specific banner or icon rather than canonical
+                # game artwork, so it is retained as a final fallback.
+                prefer_game_provider = (
+                    self.category == CATEGORY_GAMING
+                    or str(state_attrs.get("media_content_type") or "").lower() == "game"
+                )
                 native_url = self._native_artwork_result(state_attrs)
-                if native_url:
+                if native_url and not prefer_game_provider:
                     image, ct = await self._fetch_native_image(native_url)
                     provider_name = "native"
                     if image and badge_game_title:
@@ -491,7 +499,7 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
                     query=query,
                     options=self.entry.options,
                     app_name=query.app_name or "",
-                    fallback_category=self.category,
+                    fallback_category=(CATEGORY_GAMING if prefer_game_provider else self.category),
                     badge_game_title=badge_game_title,
                 )
             except Exception as err:  # noqa: BLE001
@@ -504,6 +512,33 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
                     err,
                 )
                 return self._fallback_data(track_key=track_key, artist=artist, title=title, album=album)
+
+            # A game provider result wins over native Discord artwork.  When
+            # the provider chain only produced its generic fallback, use the
+            # native asset before falling back to the configured placeholder.
+            if (
+                prefer_game_provider
+                and native_url
+                and (resolved is None or resolved.provider_name in {"placeholder", "service_logo"})
+            ):
+                image, ct = await self._fetch_native_image(native_url)
+                if image:
+                    self._last_error = None
+                    data = CoverData(
+                        source_entity_id=self.source_entity_id,
+                        track_key=track_key,
+                        artist=artist,
+                        title=query.title or title,
+                        album=album,
+                        provider="native",
+                        artwork_url=native_url,
+                        content_type=ct,
+                        image=image,
+                        last_updated=dt_util.utcnow(),
+                        category=self.category,
+                    )
+                    self._last_cover = data
+                    return data
 
             if resolved is None:
                 fallback = self._fallback_data(track_key=track_key, artist=artist, title=title, album=album)

@@ -64,7 +64,7 @@ Wird für jede aktive Quelle in dieser Reihenfolge durchlaufen:
 | 1    | Quelle liefert Artwork nativ (MA)          | Durchreichen, fertig                    | —                         |
 | 2    | ATV aktiv, kein media_title                | App-Logo anzeigen                       | service_logo() Helper     |
 | 3    | ATV aktiv, media_title vorhanden           | Content-Lookup                          | TMDb / iTunes             |
-| 4    | PS5 / Switch / Discord aktiv               | Game-Lookup                             | IGDB -> SteamGridDB       |
+| 4    | PS5 / Switch / Discord aktiv               | Game-Lookup                             | IGDB -> SteamGridDB -> Battle.net -> Steam |
 | 5    | Stash aktiv                                | Scene-Lookup                            | Stash -> StashDB -> PornDB -> AEBN |
 | 6    | TV/Sat, Sender in EPG-Liste                | EPG-Lookup -> Programmtitel -> Cover    | TVMaze / TMDb             |
 | 7    | TV/Sat, Sender nicht in Liste              | Sender-Logo                             | service_logo() Helper     |
@@ -86,6 +86,14 @@ Wenn mehrere Quellen gleichzeitig aktiv sind, wird ein Badge-Logo über das prim
 - Position: unten rechts
 - Größe: 22% der Cover-Breite
 - Format: PNG mit Alpha-Kanal (kein GIF als Badge)
+
+**Gaming-Ausnahme zur allgemeinen Native-Artwork-Priorität:**
+
+Bei `media_content_type == "game"` oder der Kategorie `gaming` läuft zuerst die
+Game-Datenbank-Kette `IGDB -> SteamGridDB -> Battle.net -> Steam`. Ein vorhandenes natives
+Discord-Rich-Presence-Bild wird erst verwendet, wenn kein Game-Provider einen
+Treffer liefert. Damit verdrängt ein App-Banner oder Icon nicht das kanonische
+Spielcover.
 
 ---
 

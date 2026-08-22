@@ -11,8 +11,10 @@ Designed for use-cases where the source player provides no artwork — most nota
 | **iTunes** (Apple Search API) | Music — tracks, singles, albums | None |
 | **MusicBrainz + Cover Art Archive** | Music — open-source fallback | None |
 | **TV** | TV channel logos, movies & series (iTunes TV, TVMaze, Wikipedia) | None |
-| **Battle.net** | Blizzard games: Overwatch, Hearthstone, WoW, Diablo, StarCraft, … | None |
-| **Steam** | All Steam games — portrait library artwork (up to 1200 × 1800 px) | None |
+| **IGDB** | Game database — canonical covers for PC, console and Blizzard games | Twitch credentials |
+| **SteamGridDB** | Community game artwork and logos | API key |
+| **Battle.net** | Blizzard games such as Hearthstone, Overwatch, WoW and Diablo | None |
+| **Steam** | Last-resort Steam game artwork | None |
 
 Up to **5 providers** can be enabled in priority order. The integration tries each in turn and uses the first successful result.
 
@@ -36,6 +38,7 @@ For each configured source player the following entities are created:
 - **No-cover fallback** — shows a neutral SVG instead of a broken image
 - **Track-keyed caching** — only fetches when `(artist, title, album)` actually changes
 - **Config entry options flow** — change providers and artwork size without re-adding the integration
+- **Shared game resolver** — external integrations can call `async_resolve_game_artwork()` and reuse the configured gaming provider chain
 
 ## Installation
 
@@ -87,4 +90,4 @@ The sensor entity (`sensor.*_cover_status`) exposes `provider`, `artwork_url`, `
 
 - Radio streams with very generic or misspelled metadata can still produce wrong matches.
 - The TV provider works best for German-speaking public broadcasting channels; other regions may see reduced match rates.
-- Battle.net artwork depends on Blizzard's website structure and may break when they redesign their pages.
+- IGDB and SteamGridDB require their configured credentials; Battle.net covers known Blizzard titles without a key, and Steam remains the final gaming fallback.
