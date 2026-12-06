@@ -35,6 +35,7 @@ class Response:
         self.payload = payload
         self.image = image
         self.headers = {"Content-Type": content_type}
+        self.status = 503 if failing else 200
         self.failing = failing
 
     async def __aenter__(self):
@@ -457,5 +458,44 @@ def test_setup_reload_unload_and_combined_transport(tmp_path, monkeypatch):
         await combined.async_media_play()
         assert combined._active_entity_id() == "media_player.second"
         assert calls == [{"entity_id": control}]
+
+    run(scenario())
+
+
+def test_tvmaze_retries_failed_search_and_reuses_response():
+    from custom_components.media_art_wrapper.providers.tvmaze import _tvmaze_search_shows
+
+    async def scenario():
+        payload = [{"show": {"id": 101, "name": "Regression TV Programme"}}]
+        session = SimpleNamespace(get=Mock(side_effect=[
+            Response(failing=True), Response(payload=payload),
+        ]))
+        with pytest.raises(ClientConnectionError):
+            await _tvmaze_search_shows(session, "Regression TV Programme")
+        assert await _tvmaze_search_shows(session, "Regression TV Programme") == payload
+        assert await _tvmaze_search_shows(session, "Regression TV Programme") == payload
+        assert session.get.call_count == 2
+
+    run(scenario())
+
+
+def test_legacy_game_failure_does_not_block_steam(monkeypatch):
+    from custom_components.media_art_wrapper.providers import steamgriddb
+
+    async def scenario():
+        monkeypatch.setattr(steamgriddb, "touch_title", AsyncMock(return_value={
+            "lookup_failed": True,
+            "cover_url": "https://images.igdb.com/other-provider.jpg",
+        }))
+        search = AsyncMock(return_value=10001)
+        monkeypatch.setattr(steamgriddb, "_steam_find_appid", search)
+        monkeypatch.setattr(steamgriddb, "update_title", AsyncMock())
+        session = SimpleNamespace(get=Mock(return_value=Response()))
+        result = await steamgriddb.SteamProvider().fetch(session, ArtworkQuery("Example game", category="gaming"))
+
+        assert result is not None
+        assert result.provider_name == "steam"
+        search.assert_awaited_once()
+        assert session.get.call_count == 1
 
     run(scenario())

@@ -21,6 +21,8 @@ Designed for use-cases where the source player provides no artwork — most nota
 
 A usable native image takes precedence for most media. Games try IGDB → SteamGridDB → Battle.net → Steam before native artwork. The resolver evaluates candidates in provider order and can replace a weaker match with a stronger one. For music, it compares normalized titles and artist credits, prefers matching versions and looks up the configured country before trying the US storefront.
 
+See [resolution and configuration compatibility](docs/artwork-resolution.md) for details on cache lifetimes and how the integration handles older configuration entries.
+
 ## Entities
 
 For each configured source player the following entities are created:
