@@ -141,7 +141,9 @@
       "already_configured": "Dieser Media Player ist bereits konfiguriert."
     },
     "error": {
-      "invalid_fallback_url": "Gib eine vollständige HTTP- oder HTTPS-Bild-URL ein."
+      "invalid_fallback_url": "Gib eine vollständige HTTP- oder HTTPS-Bild-URL ein.",
+      "source_entity_required": "Ein Media-Player ist für diesen Integrationstyp erforderlich.",
+      "combined_name_required": "Ein Name ist erforderlich, wenn der kombinierte Player aktiviert ist."
     }
   },
   "options": {
@@ -279,12 +281,9 @@
       }
     },
     "error": {
-      "invalid_fallback_url": "Gib eine vollständige HTTP- oder HTTPS-Bild-URL ein."
+      "invalid_fallback_url": "Gib eine vollständige HTTP- oder HTTPS-Bild-URL ein.",
+      "combined_name_required": "Ein Name ist erforderlich, wenn der kombinierte Player aktiviert ist."
     }
-  },
-  "errors": {
-    "combined_name_required": "Ein Name ist erforderlich, wenn der kombinierte Player aktiviert ist.",
-    "source_entity_required": "Ein Media-Player ist für diesen Integrationstyp erforderlich."
   },
   "selector": {
     "category": {

@@ -143,7 +143,9 @@
       "already_configured": "This media player is already configured."
     },
     "error": {
-      "invalid_fallback_url": "Enter a complete HTTP or HTTPS image URL."
+      "invalid_fallback_url": "Enter a complete HTTP or HTTPS image URL.",
+      "source_entity_required": "A media player is required.",
+      "combined_name_required": "A name is required when the combined player is enabled."
     }
   },
   "options": {
@@ -285,11 +287,9 @@
       }
     },
     "error": {
-      "invalid_fallback_url": "Enter a complete HTTP or HTTPS image URL."
+      "invalid_fallback_url": "Enter a complete HTTP or HTTPS image URL.",
+      "combined_name_required": "A name is required when the combined player is enabled."
     }
-  },
-  "errors": {
-    "combined_name_required": "A name is required when the combined player is enabled."
   },
   "selector": {
     "category": {
