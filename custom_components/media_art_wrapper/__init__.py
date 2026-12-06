@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import logging
-import re
+from time import monotonic
 from typing import Any
 
+from homeassistant.components.media_player import DOMAIN as MEDIA_PLAYER_DOMAIN
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, State, callback
@@ -16,7 +17,12 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CATEGORIES,
+    CATEGORY_ADULT,
     CATEGORY_AUTO,
+    CATEGORY_MUSIC,
+    CATEGORY_STREAMING,
+    CATEGORY_TV,
     CATEGORY_GAMING,
     CONF_ARTWORK_HEIGHT,
     CONF_ARTWORK_SIZE,
@@ -27,6 +33,7 @@ from .const import (
     CONF_EPG_SENSOR,
     CONF_EPG_SENSOR_MAP,
     CONF_FALLBACK_MODE,
+    CONF_FALLBACK_CUSTOM_URL,
     CONF_MAW_SENSOR_DISCORD_GAME,
     CONF_MAW_SENSOR_STASH_ACTIVE,
     CONF_MAW_SENSOR_TV_INPUT,
@@ -35,18 +42,27 @@ from .const import (
     DEFAULT_ARTWORK_HEIGHT,
     DEFAULT_ARTWORK_SIZE,
     DEFAULT_ARTWORK_WIDTH,
-    DEFAULT_MAW_SENSOR_DISCORD_GAME,
-    DEFAULT_MAW_SENSOR_STASH_ACTIVE,
-    DEFAULT_MAW_SENSOR_TV_INPUT,
     DEFAULT_EPG_FULL_LOOKUP_CHANNELS,
     DOMAIN,
     FALLBACK_PLACEHOLDER,
+    FALLBACK_CUSTOM_URL_MODE,
+    FALLBACK_SERVICE_LOGO,
     PLATFORMS,
     RATIO_1_1_2000,
+    SCENARIO_ATV_NO_TITLE,
+    SCENARIO_ATV_TITLE,
+    SCENARIO_FALLBACK,
+    SCENARIO_GAME,
+    SCENARIO_STASH,
+    SCENARIO_TV_IN_LIST,
+    SCENARIO_TV_OUT_OF_LIST,
     epg_sensor_for_channel,
 )
+from .helpers import FALLBACK_IMAGE, artwork_failure, service_logo
+from .providers import ArtworkQuery, ArtworkResult, ensure_image
 from .providers.epg_base import HaEpgProvider
 from .providers.hierarchy import (
+    ScenarioContext,
     detect_badge_game,
     detect_scenario,
     maybe_apply_badge_bytes,
@@ -56,22 +72,28 @@ from .providers.query_builder import build_query
 
 _LOGGER = logging.getLogger(__name__)
 
-# Station-ident heuristic: no artist AND title contains " - " (e.g. "WDR 2 - Für den Westen")
-_RE_STATION_IDENT = re.compile(r".+\s+-\s+.+")
-
-_RE_CLEAN = re.compile(
-    r"""
-       \s*
-       (
-           \([^)]*(?:Remix|Edit|Mix)[^)]*\) |
-           \[[^\]]*(?:Remix|Edit|Mix)[^\]]*\] |
-           -\s*.*(?:Remix|Edit|Mix).* |
-           \(?\s*\d+[_:]\d+\s*\)?
-       )
-    """,
-    re.I | re.X,
+_ARTWORK_FIELDS = (
+    "media_title", "media_artist", "media_album_name", "media_content_type", "media_content_id",
+    "media_series_title", "media_subtitle", "app_name", "media_image_url",
+    "entity_picture", "channel_icon",
 )
-_BAD = {"", "none", "null", "unknown", "n/a", "-"}
+_SCENARIO_CATEGORIES = {
+    SCENARIO_ATV_TITLE: CATEGORY_STREAMING,
+    SCENARIO_ATV_NO_TITLE: CATEGORY_STREAMING,
+    SCENARIO_GAME: CATEGORY_GAMING,
+    SCENARIO_STASH: CATEGORY_ADULT,
+    SCENARIO_TV_IN_LIST: CATEGORY_TV,
+    SCENARIO_TV_OUT_OF_LIST: CATEGORY_TV,
+}
+_CONTENT_CATEGORIES = {
+    "music": CATEGORY_MUSIC, "audio": CATEGORY_MUSIC, "track": CATEGORY_MUSIC,
+    "movie": CATEGORY_STREAMING, "tvshow": CATEGORY_STREAMING, "episode": CATEGORY_STREAMING,
+    "game": CATEGORY_GAMING, "channel": CATEGORY_TV, "tv": CATEGORY_TV,
+}
+_AUDIO_CACHE_AGE = 300
+_AUDIO_NEGATIVE_CACHE_AGE = 30
+_MAX_AUDIO_ENTRIES = 4
+_MAX_CACHED_IMAGE = 4 * 1024 * 1024
 
 
 @dataclass(slots=True)
@@ -87,25 +109,8 @@ class CoverData:
     image: bytes | None
     last_updated: datetime | None
     category: str = CATEGORY_AUTO
-
-
-def _raw_text(value: Any) -> str | None:
-    """Normalize whitespace only – keeps remix/edit/mix annotations intact."""
-    if not isinstance(value, str):
-        return None
-    normalized = re.sub(r"\s{2,}", " ", value).strip()
-    if normalized.lower() in _BAD:
-        return None
-    return normalized or None
-
-
-def _clean_text(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    cleaned = re.sub(r"\s{2,}", " ", _RE_CLEAN.sub("", value)).strip()
-    if cleaned.lower() in _BAD:
-        return None
-    return cleaned or None
+    artwork_diagnostics: tuple[str, ...] = ()
+    fallback: str | None = None
 
 
 def _norm(s: str) -> str:
@@ -136,33 +141,24 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
         self._unsub_state_change: Any | None = None
         self._lock = asyncio.Lock()
 
-        self._update_from_entry(entry)
-
         self._state_attrs: dict[str, Any] = {}
-        self._artist: str | None = None
-        self._title: str | None = None
-        self._raw_title: str | None = None
-        self._album: str | None = None
-        self._track_key: str | None = None
-        self._last_cover: CoverData | None = None
-        self._last_error: str | None = None
-        self._epg_sensor: str | None = None
-        self._epg_channel_icon: str | None = None
-        self._sensor_tv_input: str = ""
-        self._sensor_discord_game: str = ""
-        self._sensor_stash_active: str = ""
-        self._epg_full_lookup_channels: set[str] = set(DEFAULT_EPG_FULL_LOOKUP_CHANNELS)
+        self._generation = 0
+        self._refresh_task: asyncio.Task | None = None
+        self._audio_cache: dict[tuple, tuple[float, CoverData]] = {}
+        self._options = {**entry.data, **entry.options}
+        self._update_from_entry(entry)
 
         super().__init__(
             hass=hass,
             logger=_LOGGER,
+            config_entry=entry,
             name=f"{DOMAIN}:{self.source_entity_id}",
             update_method=self._async_update_data,
             update_interval=None,  # event-driven
         )
 
     def _update_from_entry(self, entry: ConfigEntry) -> None:
-        opts = entry.options
+        opts = self._options
         data = entry.data
 
         self.category = str(opts.get(CONF_CATEGORY, data.get(CONF_CATEGORY, CATEGORY_AUTO)))
@@ -179,27 +175,9 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
         self.artwork_width = int(artwork_width)
         self.artwork_height = int(artwork_height)
         self.artwork_size = max(self.artwork_width, self.artwork_height)
-        # EPG sensor lookup is done per-call against options now (§5 Teil 2 —
-        # per-channel sensor map with single-sensor fallback). The instance
-        # attribute is kept only for legacy diagnostics / state-change tracking.
-        epg = opts.get(CONF_EPG_SENSOR, data.get(CONF_EPG_SENSOR))
-        self._epg_sensor = str(epg).strip() if isinstance(epg, str) and epg else None
-
-        # §7.1 context sensors driving the §2.3 hierarchy detector.
-        # Defaults match LASTENHEFT §7.1 so an out-of-the-box setup needs
-        # no extra configuration. Empty string disables that branch.
-        self._sensor_tv_input = str(
-            opts.get(CONF_MAW_SENSOR_TV_INPUT,
-                     data.get(CONF_MAW_SENSOR_TV_INPUT, DEFAULT_MAW_SENSOR_TV_INPUT))
-        ).strip()
-        self._sensor_discord_game = str(
-            opts.get(CONF_MAW_SENSOR_DISCORD_GAME,
-                     data.get(CONF_MAW_SENSOR_DISCORD_GAME, DEFAULT_MAW_SENSOR_DISCORD_GAME))
-        ).strip()
-        self._sensor_stash_active = str(
-            opts.get(CONF_MAW_SENSOR_STASH_ACTIVE,
-                     data.get(CONF_MAW_SENSOR_STASH_ACTIVE, DEFAULT_MAW_SENSOR_STASH_ACTIVE))
-        ).strip()
+        self._sensor_tv_input = str(opts.get(CONF_MAW_SENSOR_TV_INPUT) or "")
+        self._sensor_discord_game = str(opts.get(CONF_MAW_SENSOR_DISCORD_GAME) or "")
+        self._sensor_stash_active = str(opts.get(CONF_MAW_SENSOR_STASH_ACTIVE) or "")
         raw_channels = opts.get(CONF_EPG_FULL_LOOKUP_CHANNELS, data.get(CONF_EPG_FULL_LOOKUP_CHANNELS))
         if isinstance(raw_channels, str):
             parsed = {part.strip() for part in raw_channels.split(",") if part.strip()}
@@ -211,357 +189,237 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
 
     def _tracked_entity_ids(self) -> list[str]:
         """Source plus §7.1 context sensors used by the §2.3 detector."""
-        ids = [self.source_entity_id]
-        for sensor in (
-            self._sensor_tv_input,
-            self._sensor_discord_game,
-            self._sensor_stash_active,
-        ):
-            if sensor and sensor not in ids:
-                ids.append(sensor)
-        return ids
+        epg_map = self._options.get(CONF_EPG_SENSOR_MAP)
+        epg_entities = epg_map.values() if isinstance(epg_map, dict) else ()
+        return list(dict.fromkeys(
+            entity for entity in (
+                self.source_entity_id, self._sensor_tv_input, self._sensor_discord_game,
+                self._sensor_stash_active, self._options.get(CONF_EPG_SENSOR), *epg_entities,
+            ) if isinstance(entity, str) and entity
+        ))
 
     async def async_start(self) -> None:
-        """Start listening to media_player state changes and do initial refresh."""
+        """Subscribe once and schedule the first resolution."""
         if self._unsub_state_change is not None:
             return
-
         self._unsub_state_change = async_track_state_change_event(
-            self.hass,
-            self._tracked_entity_ids(),
-            self._handle_state_change,
+            self.hass, self._tracked_entity_ids(), self._handle_state_change
         )
-
-        state = self.hass.states.get(self.source_entity_id)
-        changed = self._set_track_from_state(state)
-        if changed or state is not None:
-            await self.async_request_refresh()
+        self._set_track_from_state(self.hass.states.get(self.source_entity_id))
+        self._schedule_refresh()
 
     async def async_stop(self) -> None:
-        """Stop listeners."""
+        """Stop the listener and await cancellation of any active download."""
         if self._unsub_state_change is not None:
             self._unsub_state_change()
             self._unsub_state_change = None
+        if self._refresh_task is not None:
+            self._refresh_task.cancel()
+            await asyncio.gather(self._refresh_task, return_exceptions=True)
+            self._refresh_task = None
+        self._audio_cache.clear()
+
+    @callback
+    def _schedule_refresh(self) -> None:
+        if self._refresh_task is None or self._refresh_task.done():
+            self._refresh_task = self.hass.async_create_background_task(
+                self.async_refresh(), f"{self.name} artwork"
+            )
 
     @callback
     def _handle_state_change(self, event) -> None:
-        new_state: State | None = event.data.get("new_state")
-        if new_state is None:
-            return
-
-        entity_id = event.data.get("entity_id")
-        if entity_id != self.source_entity_id:
-            # §7.1 context sensor changed — scenario may have changed even
-            # though the source track did not. Trigger a refresh either way.
-            self.hass.async_create_task(self.async_request_refresh())
-            return
-
-        changed = self._set_track_from_state(new_state)
-        if not changed:
-            return
-
-        self.hass.async_create_task(self.async_request_refresh())
+        new_state = event.data.get("new_state")
+        if event.data.get("entity_id") == self.source_entity_id:
+            if not self._set_track_from_state(new_state):
+                return
+        else:
+            old_state = event.data.get("old_state")
+            if old_state and new_state and (
+                old_state.state == new_state.state and old_state.attributes == new_state.attributes
+            ):
+                return
+            self._audio_cache.clear()
+            self._generation += 1
+        self._schedule_refresh()
 
     def _set_track_from_state(self, state: State | None) -> bool:
-        if state is None or state.state in {"unavailable", "unknown"}:
+        attrs = {}
+        if state is not None and state.state not in {"unavailable", "unknown", "off", "standby"}:
+            attrs = {key: state.attributes[key] for key in _ARTWORK_FIELDS if key in state.attributes}
+        if attrs == self._state_attrs:
             return False
-
-        attrs = dict(state.attributes or {})
-        raw_title = _raw_text(attrs.get("media_title"))
-        artist = _clean_text(attrs.get("media_artist"))
-        title = _clean_text(attrs.get("media_title"))
-        album = _clean_text(attrs.get("media_album_name"))
-
-        # Heuristic: no artist AND title looks like "STATIONNAME - SLOGAN".
-        if not artist and title and _RE_STATION_IDENT.match(title):
-            _LOGGER.debug("Skipping station-ident title %r (no artist)", title)
-            return False
-
-        new_key = _build_track_key(artist, raw_title, album)
-        if new_key == self._track_key:
-            return False
-
         self._state_attrs = attrs
-        self._artist = artist
-        self._title = title
-        self._raw_title = raw_title
-        self._album = album
-        self._track_key = new_key
+        self._generation += 1
         return True
 
     @property
     def last_error(self) -> str | None:
-        return self._last_error
-
-    def _fallback_data(
-        self,
-        *,
-        track_key: str | None,
-        artist: str | None,
-        title: str | None,
-        album: str | None,
-    ) -> CoverData:
-        # Only reuse the last cover when it belongs to the *same* track (e.g. a
-        # transient network error while loading the same song/game).  If the
-        # track changed and the new lookup simply failed, return an empty
-        # CoverData so we never display artwork from a previous unrelated track.
-        if (
-            self._last_cover is not None
-            and track_key is not None
-            and self._last_cover.track_key == track_key
-        ):
-            return self._last_cover
-        return CoverData(
-            source_entity_id=self.source_entity_id,
-            track_key=track_key,
-            artist=artist,
-            title=title,
-            album=album,
-            provider=None,
-            artwork_url=None,
-            content_type="image/jpeg",
-            image=None,
-            last_updated=None,
-            category=self.category,
-        )
-
-    def _native_artwork_result(self, state_attrs: dict[str, Any]) -> str | None:
-        """§2.3 prio 1 — return the source's own external artwork URL.
-
-        Looks up *both* the live state and the snapshotted attrs because
-        Music Assistant updates ``entity_picture`` shortly after a track
-        change, while ``_state_attrs`` is captured exactly at track change
-        and may still hold the previous (or proxy) URL.
-
-        URL source order:
-          1. ``media_image_url`` — most integrations (incl. MA) expose the
-             canonical external URL here without HA's proxy rewriting.
-          2. ``entity_picture`` — only when it's an absolute http(s) URL.
-
-        Anything starting with ``/`` (e.g. ``/api/media_player_proxy/...``
-        or ``entity_picture_local``) is intentionally ignored — it would
-        either loop back to HA's own proxy or to this wrapper's served
-        image and would never count as native source artwork.
-        """
-        live = self.hass.states.get(self.source_entity_id)
-        live_attrs = dict(live.attributes) if live is not None else {}
-
-        for source_label, attrs in (("live", live_attrs), ("snapshot", state_attrs)):
-            for key in ("media_image_url", "entity_picture"):
-                value = attrs.get(key)
-                if isinstance(value, str) and (
-                    value.startswith("http://") or value.startswith("https://")
-                ):
-                    _LOGGER.debug(
-                        "§2.3 prio 1 native artwork: source=%s key=%s url=%s",
-                        source_label, key, value,
-                    )
-                    return value
-        return None
-
-    def _sensor_state_str(self, entity_id: str) -> str | None:
-        if not entity_id:
+        if self.data is None:
             return None
-        st = self.hass.states.get(entity_id)
-        if st is None or st.state in {"unavailable", "unknown"}:
-            return None
-        return st.state
+        return next((reason for reason in self.data.artwork_diagnostics if reason in {
+            "api_error", "rate_limited", "provider_unreachable", "invalid_artwork_url",
+        }), None)
 
-    def _sensor_attrs(self, entity_id: str) -> dict[str, Any]:
-        if not entity_id:
-            return {}
-        st = self.hass.states.get(entity_id)
-        if st is None:
-            return {}
-        return dict(st.attributes or {})
-
-    async def _fetch_native_image(self, url: str) -> tuple[bytes | None, str]:
-        """Best-effort byte download for §2.3 prio 1 native artwork."""
-        try:
-            async with self._session.get(url, timeout=10) as resp:
-                if resp.status != 200:
-                    return None, "image/jpeg"
-                ct = resp.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
-                return await resp.read(), ct
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("Native artwork download failed (%s): %s", url, err)
-            return None, "image/jpeg"
+    def _sensor_state(self, entity_id: str) -> State | None:
+        state = self.hass.states.get(entity_id) if entity_id else None
+        return state if state and state.state not in {"unknown", "unavailable"} else None
 
     async def _async_update_data(self) -> CoverData:
-        """Fetch and cache cover data for current track."""
+        # A newer state can arrive while a provider is awaiting the network.
+        # Only return a snapshot that still belongs to the current source/context.
         async with self._lock:
-            track_key = self._track_key
-            artist = self._artist
-            title = self._title
-            album = self._album
+            while True:
+                generation = self._generation
+                data = await self._resolve_snapshot(dict(self._state_attrs), generation)
+                if generation == self._generation:
+                    return data
 
-            if not track_key or (not artist and not title):
-                return self._fallback_data(track_key=None, artist=artist, title=title, album=album)
+    async def _resolve_snapshot(self, attrs: dict[str, Any], generation: int) -> CoverData:
+        opts = self._options
+        discord = self._sensor_state(self._sensor_discord_game)
+        stash = self._sensor_state(self._sensor_stash_active)
+        tv_input = self._sensor_state(self._sensor_tv_input)
+        app_name = str(attrs.get("app_name") or "")
+        scenario = detect_scenario(
+            state_attrs=attrs, tv_input_state=tv_input.state if tv_input else None,
+            discord_game_state=discord.state if discord else None,
+            stash_active_state=stash.state if stash else None, channel_name=app_name, options=opts,
+        ) if attrs else ScenarioContext(SCENARIO_FALLBACK)
+        media_type = str(attrs.get("media_content_type") or "").lower()
+        detected = _CONTENT_CATEGORIES.get(media_type)
+        if detected is None and attrs.get("media_artist"):
+            detected = CATEGORY_MUSIC
 
+        category = self.category
+        invalid_category = category not in {*CATEGORIES, CATEGORY_ADULT}
+        if category == CATEGORY_AUTO or invalid_category:
+            category = detected or _SCENARIO_CATEGORIES.get(scenario.scenario, CATEGORY_AUTO)
+        if category != _SCENARIO_CATEGORIES.get(scenario.scenario):
+            scenario = ScenarioContext(SCENARIO_FALLBACK)
+
+        epg_error = False
+        if category == CATEGORY_TV and (epg_sensor := epg_sensor_for_channel(opts, app_name)):
             try:
-                state_attrs = dict(self._state_attrs)
+                epg = await HaEpgProvider().get_current_program(self.hass, epg_sensor)
+            except (TypeError, ValueError):
+                epg = None
+                epg_error = True
+            if epg and epg.title:
+                attrs["media_title"] = epg.title
+                attrs["media_subtitle"] = epg.sub_title
+                if epg.channel_icon:
+                    attrs["channel_icon"] = epg.channel_icon
 
-                # §2.4 — badge overlay: Discord game-context drives an SGDB
-                # logo composited over the primary cover. Detected once per
-                # update and reused by both the native pass-through and the
-                # hierarchy dispatcher.
-                badge_game_title = detect_badge_game(
-                    self._sensor_state_str(self._sensor_discord_game),
-                    self._sensor_attrs(self._sensor_discord_game),
+        query = build_query(attrs, category, self.artwork_width, self.artwork_height, self._epg_full_lookup_channels)
+        country = getattr(self.hass.config, "country", None)
+        query.country = country.upper() if isinstance(country, str) and len(country) == 2 else None
+        if epg_error:
+            query.record_failure("api_error")
+        if invalid_category or (category == CATEGORY_AUTO and query.title):
+            query.record_failure("unknown_category")
+        track_key = _build_track_key(query.artist, query.original_title or query.title, query.album)
+
+        native_urls = tuple(dict.fromkeys(
+            url for key in ("media_image_url", "entity_picture")
+            if isinstance(url := attrs.get(key), str) and url.startswith(("http://", "https://"))
+        ))
+        badge = None if category == CATEGORY_GAMING else detect_badge_game(
+            discord.state if discord else None, dict(discord.attributes) if discord else {}
+        )
+        source_picture = attrs.get("entity_picture")
+        local_picture = isinstance(source_picture, str) and source_picture.startswith("/api/media_player_proxy/")
+        content_id = attrs.get("media_content_id")
+        audio_key = (track_key, native_urls, source_picture if local_picture else None, badge, query.country,
+                     content_id if isinstance(content_id, str) else None)
+        use_cache = category == CATEGORY_MUSIC and track_key is not None
+        if use_cache and (cached := self._audio_cache.get(audio_key)):
+            expires, data = cached
+            if expires > monotonic():
+                reasons = (*data.artwork_diagnostics, "negative_cache_hit") if data.fallback else data.artwork_diagnostics
+                return replace(data, artwork_diagnostics=reasons, last_updated=dt_util.utcnow())
+            self._audio_cache.pop(audio_key)
+
+        result = None
+        if category != CATEGORY_GAMING:
+            result = await self._resolve_native(query, native_urls, local_picture, badge)
+        if result is None and (query.title or scenario.scenario != SCENARIO_FALLBACK):
+            try:
+                result = await resolve_hierarchy(
+                    session=self._session, scenario=scenario, query=query, options=opts,
+                    app_name=app_name, fallback_category=category, badge_game_title=badge,
                 )
+            except Exception as err:
+                reason = artwork_failure(err)
+                query.record_failure(reason)
+                _LOGGER.debug("Artwork resolution failed (%s)", reason)
+        elif result is None:
+            query.record_failure("missing_metadata")
 
-                # Generic sources use §2.3 prio 1 native pass-through.  Game
-                # sources are intentionally database-first: a Discord asset
-                # can be an app-specific banner or icon rather than canonical
-                # game artwork, so it is retained as a final fallback.
-                prefer_game_provider = (
-                    self.category == CATEGORY_GAMING
-                    or str(state_attrs.get("media_content_type") or "").lower() == "game"
-                )
-                native_url = self._native_artwork_result(state_attrs)
-                if native_url and not prefer_game_provider:
-                    image, ct = await self._fetch_native_image(native_url)
-                    provider_name = "native"
-                    if image and badge_game_title:
-                        composed = await maybe_apply_badge_bytes(
-                            self._session,
-                            self.entry.options,
-                            image,
-                            ct,
-                            badge_game_title,
-                        )
-                        if composed is not None:
-                            image, ct = composed
-                            provider_name = "native+badge"
-                    self._last_error = None
-                    data = CoverData(
-                        source_entity_id=self.source_entity_id,
-                        track_key=track_key,
-                        artist=artist,
-                        title=title,
-                        album=album,
-                        provider=provider_name,
-                        artwork_url=native_url,
-                        content_type=ct,
-                        image=image,
-                        last_updated=dt_util.utcnow(),
-                        category=self.category,
-                    )
-                    self._last_cover = data
-                    return data
+        if category == CATEGORY_GAMING and (result is None or result.provider_name == "service_logo"):
+            result = await self._resolve_native(query, native_urls, local_picture, None) or result
 
-                self._epg_channel_icon = None
-                if self.category in {"tv", "auto"}:
-                    epg_channel_name = str(state_attrs.get("app_name") or "")
-                    epg_sensor = epg_sensor_for_channel(
-                        self.entry.options, epg_channel_name
-                    )
-                    if epg_sensor:
-                        try:
-                            epg = await HaEpgProvider().get_current_program(
-                                self.hass, epg_sensor
-                            )
-                        except Exception:
-                            epg = None
-                        _LOGGER.debug(
-                            "§5 EPG sensor for channel %r → %s (hit=%s)",
-                            epg_channel_name, epg_sensor, bool(epg),
-                        )
-                    else:
-                        epg = None
-                    if epg and epg.title:
-                        state_attrs["media_title"] = epg.title
-                        if epg.sub_title:
-                            state_attrs["media_subtitle"] = epg.sub_title
-                        if epg.channel_icon:
-                            self._epg_channel_icon = epg.channel_icon
+        fallback = None
+        if result is None:
+            result = await self._resolve_fallback(query, app_name)
+            fallback = result.provider_name
+        elif result.provider_name in {"service_logo", "channel_icon"}:
+            fallback = result.provider_name
 
-                query = build_query(
-                    state_attrs=state_attrs,
-                    category=self.category,
-                    artwork_width=self.artwork_width,
-                    artwork_height=self.artwork_height,
-                    epg_full_lookup_channels=self._epg_full_lookup_channels,
-                )
+        data = CoverData(
+            source_entity_id=self.source_entity_id, track_key=track_key, artist=query.artist,
+            title=query.title, album=query.album, provider=result.provider_name,
+            artwork_url=result.image_url, content_type=result.content_type, image=result.image,
+            last_updated=dt_util.utcnow(), category=self.category,
+            artwork_diagnostics=tuple(sorted(query.failures)), fallback=fallback,
+        )
+        if use_cache and generation == self._generation and data.image:
+            ttl = _AUDIO_CACHE_AGE if fallback is None else _AUDIO_NEGATIVE_CACHE_AGE
+            if len(data.image) <= _MAX_CACHED_IMAGE and (not fallback or query.failures == {"no_match"}):
+                self._audio_cache.pop(audio_key, None)
+                if len(self._audio_cache) >= _MAX_AUDIO_ENTRIES:
+                    self._audio_cache.pop(next(iter(self._audio_cache)))
+                self._audio_cache[audio_key] = (monotonic() + ttl, data)
+        return data
 
-                # §2.3 prios 2-8 — hierarchy dispatch driven by §7.1 sensors.
-                scenario = detect_scenario(
-                    state_attrs=state_attrs,
-                    tv_input_state=self._sensor_state_str(self._sensor_tv_input),
-                    discord_game_state=self._sensor_state_str(self._sensor_discord_game),
-                    stash_active_state=self._sensor_state_str(self._sensor_stash_active),
-                    channel_name=query.channel_name,
-                    options=self.entry.options,
-                )
-                resolved = await resolve_hierarchy(
-                    session=self._session,
-                    scenario=scenario,
-                    query=query,
-                    options=self.entry.options,
-                    app_name=query.app_name or "",
-                    fallback_category=(CATEGORY_GAMING if prefer_game_provider else self.category),
-                    badge_game_title=badge_game_title,
-                )
-            except Exception as err:  # noqa: BLE001
-                self._last_error = str(err)
-                _LOGGER.warning(
-                    "Cover resolution failed for %s (%s - %s): %s",
-                    self.source_entity_id,
-                    artist,
-                    title,
-                    err,
-                )
-                return self._fallback_data(track_key=track_key, artist=artist, title=title, album=album)
+    async def _resolve_native(
+        self, query: ArtworkQuery, urls: tuple[str, ...], local_picture: bool, badge: str | None
+    ) -> ArtworkResult | None:
+        result = None
+        for url in urls:
+            candidate = ArtworkResult("native", url)
+            if await ensure_image(self._session, query, candidate):
+                result = candidate
+                break
 
-            # A game provider result wins over native Discord artwork.  When
-            # the provider chain only produced its generic fallback, use the
-            # native asset before falling back to the configured placeholder.
-            if (
-                prefer_game_provider
-                and native_url
-                and (resolved is None or resolved.provider_name in {"placeholder", "service_logo"})
-            ):
-                image, ct = await self._fetch_native_image(native_url)
-                if image:
-                    self._last_error = None
-                    data = CoverData(
-                        source_entity_id=self.source_entity_id,
-                        track_key=track_key,
-                        artist=artist,
-                        title=query.title or title,
-                        album=album,
-                        provider="native",
-                        artwork_url=native_url,
-                        content_type=ct,
-                        image=image,
-                        last_updated=dt_util.utcnow(),
-                        category=self.category,
-                    )
-                    self._last_cover = data
-                    return data
+        if result is None and local_picture:
+            component = self.hass.data.get("entity_components", {}).get(MEDIA_PLAYER_DOMAIN)
+            entity = component.get_entity(self.source_entity_id) if component else None
+            if entity is not None:
+                try:
+                    image, content_type = await entity.async_get_media_image()
+                    if image and content_type and content_type.startswith("image/"):
+                        result = ArtworkResult("native", None, image=image, content_type=content_type)
+                except Exception as err:
+                    query.record_failure(artwork_failure(err))
 
-            if resolved is None:
-                fallback = self._fallback_data(track_key=track_key, artist=artist, title=title, album=album)
-                if self._epg_channel_icon:
-                    fallback.artwork_url = self._epg_channel_icon
-                return fallback
+        if result is not None and badge and (composed := await maybe_apply_badge_bytes(
+            self._session, self._options, result.image, result.content_type, badge,
+        )):
+            result.image, result.content_type = composed
+            result.provider_name = "native+badge"
+        return result
 
-            self._last_error = None
-            data = CoverData(
-                source_entity_id=self.source_entity_id,
-                track_key=track_key,
-                artist=artist,
-                title=query.title or title,
-                album=album,
-                provider=resolved.provider_name,
-                artwork_url=resolved.image_url,
-                content_type=resolved.content_type,
-                image=resolved.image,
-                last_updated=dt_util.utcnow(),
-                category=self.category,
-            )
-            self._last_cover = data
-            return data
+    async def _resolve_fallback(self, query: ArtworkQuery, app_name: str) -> ArtworkResult:
+        mode = self._options.get(CONF_FALLBACK_MODE, FALLBACK_PLACEHOLDER)
+        if mode == FALLBACK_CUSTOM_URL_MODE:
+            url = self._options.get(CONF_FALLBACK_CUSTOM_URL)
+            result = ArtworkResult(FALLBACK_CUSTOM_URL_MODE, url)
+            if await ensure_image(self._session, query, result):
+                return result
+        elif mode == FALLBACK_SERVICE_LOGO:
+            if logo := await self.hass.async_add_executor_job(service_logo, app_name):
+                return ArtworkResult(FALLBACK_SERVICE_LOGO, None, image=logo, content_type="image/png")
+        return ArtworkResult(FALLBACK_PLACEHOLDER, None, image=FALLBACK_IMAGE, content_type="image/png")
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -603,13 +461,13 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if current_version < 3:
         # Add new v3 fields with sensible defaults
-        new_options.setdefault(CONF_CATEGORY, CATEGORY_AUTO)
+        new_options.setdefault(CONF_CATEGORY, new_data.get(CONF_CATEGORY, CATEGORY_AUTO))
         new_options.setdefault(CONF_FALLBACK_MODE, FALLBACK_PLACEHOLDER)
 
         # Derive display_name from source entity_id if not present
         src = new_data.get(CONF_SOURCE_ENTITY_ID, "")
         derived_name = src.split(".", 1)[-1].replace("_", " ").title() if src else ""
-        new_options.setdefault("display_name", derived_name)
+        new_options.setdefault("display_name", new_data.get("display_name", derived_name))
         new_options.setdefault("ratio", RATIO_1_1_2000)
         new_options.setdefault("auto_priority", True)
 
@@ -646,7 +504,6 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if ratio in ratio_map:
             new_options["ratio"] = ratio_map[ratio]
         new_options.setdefault("ratio", "1:1_2000")
-        new_options.setdefault(CONF_EPG_SENSOR, None)
         for i in range(1, COMBINED_NUM_SOURCE_SLOTS + 1):
             new_options.setdefault(f"combined_delegate_{i}", None)
         current_version = 5
@@ -698,7 +555,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data.setdefault(DOMAIN, {})[entry.entry_id] = None
         platforms = [Platform.MEDIA_PLAYER]
 
-    await hass.config_entries.async_forward_entry_setups(entry, platforms)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, platforms)
+    except BaseException:
+        coordinator = hass.data[DOMAIN].pop(entry.entry_id, None)
+        if coordinator is not None:
+            await coordinator.async_stop()
+        raise
     return True
 
 

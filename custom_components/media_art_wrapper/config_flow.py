@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 import voluptuous as vol
 
@@ -10,6 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er, selector
 
 from .const import (
+    CATEGORY_ADULT,
     CATEGORY_AUTO,
     CATEGORY_GAMING,
     CATEGORY_MUSIC,
@@ -64,9 +66,6 @@ from .const import (
     DEFAULT_CMP_SENSOR_HOMEPODS_MUSIC,
     DEFAULT_CMP_SENSOR_PS5_CONTEXT,
     DEFAULT_EPG_FULL_LOOKUP_CHANNELS,
-    DEFAULT_MAW_SENSOR_DISCORD_GAME,
-    DEFAULT_MAW_SENSOR_STASH_ACTIVE,
-    DEFAULT_MAW_SENSOR_TV_INPUT,
     DEFAULT_RATIO,
     DOMAIN,
     FALLBACK_CUSTOM_URL_MODE,
@@ -81,13 +80,7 @@ from .const import (
 )
 
 
-_CATEGORY_OPTIONS = [
-    {"value": CATEGORY_MUSIC, "label": "Music"},
-    {"value": CATEGORY_STREAMING, "label": "Streaming (films & series)"},
-    {"value": CATEGORY_GAMING, "label": "Gaming"},
-    {"value": CATEGORY_TV, "label": "TV / Live TV"},
-    {"value": CATEGORY_AUTO, "label": "Auto (try all providers)"},
-]
+_CATEGORY_OPTIONS = [CATEGORY_MUSIC, CATEGORY_STREAMING, CATEGORY_GAMING, CATEGORY_TV, CATEGORY_AUTO]
 
 _RATIO_OPTIONS = [
     {"value": RATIO_1_1_2000, "label": "1:1  — 2000 × 2000 px (default)"},
@@ -97,11 +90,7 @@ _RATIO_OPTIONS = [
     {"value": RATIO_CUSTOM, "label": "Custom …"},
 ]
 
-_FALLBACK_OPTIONS = [
-    {"value": FALLBACK_PLACEHOLDER, "label": "Placeholder icon"},
-    {"value": FALLBACK_SERVICE_LOGO, "label": "Service logo (auto-detected)"},
-    {"value": FALLBACK_CUSTOM_URL_MODE, "label": "Custom URL …"},
-]
+_FALLBACK_OPTIONS = [FALLBACK_PLACEHOLDER, FALLBACK_SERVICE_LOGO, FALLBACK_CUSTOM_URL_MODE]
 
 def _format_epg_sensor_map(d: Any) -> str:
     """Render an EPG-sensor map as a multi-line ``channel=sensor`` text block."""
@@ -231,119 +220,133 @@ def _step1_schema(source_entity_id: str | None = None, display_name: str = "", c
             kw: dict[str, Any] = {"default": source_entity_id} if source_entity_id else {}
             fields[vol.Optional(CONF_SOURCE_ENTITY_ID, **kw)] = _ENTITY_SEL
     fields[vol.Optional(CONF_DISPLAY_NAME, default=display_name)] = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT))
-    fields[vol.Required(CONF_CATEGORY, default=category)] = selector.SelectSelector(
-        selector.SelectSelectorConfig(options=_CATEGORY_OPTIONS, multiple=False, mode=selector.SelectSelectorMode.DROPDOWN)
+    fields[vol.Optional(CONF_CATEGORY, default=category)] = selector.SelectSelector(
+        selector.SelectSelectorConfig(options=_CATEGORY_OPTIONS, translation_key="category", mode=selector.SelectSelectorMode.DROPDOWN)
     )
     return vol.Schema(fields)
+
+
+_ARTWORK_ADVANCED = "artwork_advanced"
+
+
+def _optional_setting(key: str, value: Any) -> vol.Optional:
+    description = {} if value is None or value == "" else {"suggested_value": value}
+    return vol.Optional(key, description=description)
 
 
 def _step2_schema(category: str, opts: dict[str, Any]) -> vol.Schema:
     ratio = opts.get(CONF_RATIO, DEFAULT_RATIO)
-    width = int(opts.get(CONF_ARTWORK_WIDTH, DEFAULT_ARTWORK_WIDTH))
-    height = int(opts.get(CONF_ARTWORK_HEIGHT, DEFAULT_ARTWORK_HEIGHT))
-    fallback_mode = opts.get(CONF_FALLBACK_MODE, FALLBACK_PLACEHOLDER)
-
+    fallback = opts.get(CONF_FALLBACK_MODE, FALLBACK_PLACEHOLDER)
+    advanced = opts.get(_ARTWORK_ADVANCED, False)
     fields: dict[Any, Any] = {
         vol.Required(CONF_RATIO, default=ratio): selector.SelectSelector(
-            selector.SelectSelectorConfig(options=_RATIO_OPTIONS, multiple=False, mode=selector.SelectSelectorMode.DROPDOWN)
+            selector.SelectSelectorConfig(options=_RATIO_OPTIONS)
         ),
-        vol.Required(CONF_FALLBACK_MODE, default=fallback_mode): selector.SelectSelector(
-            selector.SelectSelectorConfig(options=_FALLBACK_OPTIONS, multiple=False, mode=selector.SelectSelectorMode.DROPDOWN)
+        _optional_setting(CONF_FALLBACK_MODE, opts.get(CONF_FALLBACK_MODE)): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=_FALLBACK_OPTIONS, translation_key="fallback_mode")
         ),
+        vol.Optional(_ARTWORK_ADVANCED, default=advanced): selector.BooleanSelector(),
     }
 
     if ratio == RATIO_CUSTOM:
-        fields[vol.Optional(CONF_ARTWORK_WIDTH, default=width)] = vol.All(vol.Coerce(int), vol.Range(min=1))
-        fields[vol.Optional(CONF_ARTWORK_HEIGHT, default=height)] = vol.All(vol.Coerce(int), vol.Range(min=1))
+        fields[vol.Required(CONF_ARTWORK_WIDTH, default=opts.get(CONF_ARTWORK_WIDTH, DEFAULT_ARTWORK_WIDTH))] = (
+            vol.All(vol.Coerce(int), vol.Range(min=1))
+        )
+        fields[vol.Required(CONF_ARTWORK_HEIGHT, default=opts.get(CONF_ARTWORK_HEIGHT, DEFAULT_ARTWORK_HEIGHT))] = (
+            vol.All(vol.Coerce(int), vol.Range(min=1))
+        )
+    if fallback == FALLBACK_CUSTOM_URL_MODE:
+        fields[_optional_setting(CONF_FALLBACK_CUSTOM_URL, opts.get(CONF_FALLBACK_CUSTOM_URL))] = (
+            selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.URL))
+        )
+    if not advanced:
+        return vol.Schema(fields)
 
-    if fallback_mode == FALLBACK_CUSTOM_URL_MODE:
-        fields[vol.Optional(CONF_FALLBACK_CUSTOM_URL, default=opts.get(CONF_FALLBACK_CUSTOM_URL, ""))] = selector.TextSelector(
+    context_selector = selector.EntitySelector(
+        selector.EntitySelectorConfig(domain=["sensor", "binary_sensor"])
+    )
+    for key in (CONF_MAW_SENSOR_TV_INPUT, CONF_MAW_SENSOR_DISCORD_GAME, CONF_MAW_SENSOR_STASH_ACTIVE):
+        fields[_optional_setting(key, opts.get(key))] = context_selector
+
+    tv_context = category in (CATEGORY_TV, CATEGORY_AUTO) or bool(opts.get(CONF_MAW_SENSOR_TV_INPUT))
+    if tv_context:
+        fields[_optional_setting(CONF_EPG_SENSOR, opts.get(CONF_EPG_SENSOR))] = selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="sensor")
+        )
+        fields[_optional_setting(
+            CONF_EPG_FULL_LOOKUP_CHANNELS,
+            list(opts.get(CONF_EPG_FULL_LOOKUP_CHANNELS) or DEFAULT_EPG_FULL_LOOKUP_CHANNELS),
+        )] = selector.SelectSelector(
+            selector.SelectSelectorConfig(options=[], multiple=True, custom_value=True)
+        )
+        fields[_optional_setting(
+            CONF_EPG_SENSOR_MAP, _format_epg_sensor_map(opts.get(CONF_EPG_SENSOR_MAP))
+        )] = selector.TextSelector(selector.TextSelectorConfig(multiline=True))
+
+    secret_fields = []
+    if tv_context or category == CATEGORY_STREAMING:
+        secret_fields.append(CONF_TMDB_API_KEY)
+    if tv_context:
+        secret_fields.append(CONF_FANART_API_KEY)
+    if category in (CATEGORY_GAMING, CATEGORY_AUTO) or opts.get(CONF_MAW_SENSOR_DISCORD_GAME) or opts.get(CONF_MAW_SENSOR_TV_INPUT):
+        fields[_optional_setting(CONF_IGDB_CLIENT_ID, opts.get(CONF_IGDB_CLIENT_ID))] = selector.TextSelector()
+        secret_fields.extend((CONF_IGDB_CLIENT_SECRET, CONF_STEAMGRIDDB_API_KEY))
+    if category in (CATEGORY_ADULT, CATEGORY_AUTO) or opts.get(CONF_MAW_SENSOR_STASH_ACTIVE):
+        fields[_optional_setting(CONF_STASH_URL, opts.get(CONF_STASH_URL))] = selector.TextSelector(
             selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
         )
-
-    if category in (CATEGORY_STREAMING, CATEGORY_TV, CATEGORY_AUTO):
-        fields[vol.Optional(CONF_TMDB_API_KEY, default=opts.get(CONF_TMDB_API_KEY, ""))] = selector.TextSelector(
+        fields[_optional_setting(CONF_STASH_HOST_REWRITE, opts.get(CONF_STASH_HOST_REWRITE))] = (
+            selector.TextSelector()
+        )
+        secret_fields.extend((CONF_STASH_API_KEY, CONF_STASHDB_API_KEY, CONF_PORNDB_API_KEY, CONF_AEBN_API_KEY))
+    for key in secret_fields:
+        fields[_optional_setting(key, opts.get(key))] = selector.TextSelector(
             selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
         )
-    if category in (CATEGORY_GAMING, CATEGORY_AUTO):
-        fields[vol.Optional(CONF_IGDB_CLIENT_ID, default=opts.get(CONF_IGDB_CLIENT_ID, ""))] = selector.TextSelector(
-            selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
-        )
-        fields[vol.Optional(CONF_IGDB_CLIENT_SECRET, default=opts.get(CONF_IGDB_CLIENT_SECRET, ""))] = selector.TextSelector(
-            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-        )
-        fields[vol.Optional(CONF_STEAMGRIDDB_API_KEY, default=opts.get(CONF_STEAMGRIDDB_API_KEY, ""))] = selector.TextSelector(
-            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-        )
-    if category in (CATEGORY_TV, CATEGORY_AUTO):
-        fields[vol.Optional(CONF_FANART_API_KEY, default=opts.get(CONF_FANART_API_KEY, ""))] = selector.TextSelector(
-            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-        )
-        fields[vol.Optional(CONF_EPG_SENSOR, default=opts.get(CONF_EPG_SENSOR))] = selector.EntitySelector(
-            selector.EntitySelectorConfig(domain="sensor", multiple=False)
-        )
-        # §5.1 / §5.3 — user-configurable EPG full-lookup channel list,
-        # default = LASTENHEFT §5.1 starter list (WDR/ARD/ZDF + ÖR family).
-        fields[vol.Optional(
-            CONF_EPG_FULL_LOOKUP_CHANNELS,
-            default=list(opts.get(CONF_EPG_FULL_LOOKUP_CHANNELS, DEFAULT_EPG_FULL_LOOKUP_CHANNELS)),
-        )] = selector.SelectSelector(
-            selector.SelectSelectorConfig(
-                options=[],
-                multiple=True,
-                custom_value=True,
-                mode=selector.SelectSelectorMode.LIST,
-            )
-        )
-        # §5 Teil 2 — per-channel EPG sensor map. One channel=sensor.entity_id
-        # per line. CONF_EPG_SENSOR above remains as catch-all fallback.
-        fields[vol.Optional(
-            CONF_EPG_SENSOR_MAP,
-            default=_format_epg_sensor_map(opts.get(CONF_EPG_SENSOR_MAP, {})),
-        )] = selector.TextSelector(
-            selector.TextSelectorConfig(
-                type=selector.TextSelectorType.TEXT,
-                multiline=True,
-            )
-        )
-
-    # §2.3 hierarchy detector — context sensors per LASTENHEFT §7.1.
-    # Always shown (drives prio 2-7 dispatching independent of category).
-    sensor_selector = selector.EntitySelector(
-        selector.EntitySelectorConfig(domain=["sensor", "binary_sensor"], multiple=False)
-    )
-    fields[vol.Optional(
-        CONF_MAW_SENSOR_TV_INPUT,
-        default=opts.get(CONF_MAW_SENSOR_TV_INPUT, DEFAULT_MAW_SENSOR_TV_INPUT),
-    )] = sensor_selector
-    fields[vol.Optional(
-        CONF_MAW_SENSOR_DISCORD_GAME,
-        default=opts.get(CONF_MAW_SENSOR_DISCORD_GAME, DEFAULT_MAW_SENSOR_DISCORD_GAME),
-    )] = sensor_selector
-    fields[vol.Optional(
-        CONF_MAW_SENSOR_STASH_ACTIVE,
-        default=opts.get(CONF_MAW_SENSOR_STASH_ACTIVE, DEFAULT_MAW_SENSOR_STASH_ACTIVE),
-    )] = sensor_selector
-    fields[vol.Optional(CONF_STASH_URL, default=opts.get(CONF_STASH_URL, ""))] = selector.TextSelector(
-        selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
-    )
-    fields[vol.Optional(CONF_STASH_API_KEY, default=opts.get(CONF_STASH_API_KEY, ""))] = selector.TextSelector(
-        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-    )
-    fields[vol.Optional(CONF_STASHDB_API_KEY, default=opts.get(CONF_STASHDB_API_KEY, ""))] = selector.TextSelector(
-        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-    )
-    fields[vol.Optional(CONF_PORNDB_API_KEY, default=opts.get(CONF_PORNDB_API_KEY, ""))] = selector.TextSelector(
-        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-    )
-    fields[vol.Optional(CONF_AEBN_API_KEY, default=opts.get(CONF_AEBN_API_KEY, ""))] = selector.TextSelector(
-        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-    )
-    fields[vol.Optional(CONF_STASH_HOST_REWRITE, default=opts.get(CONF_STASH_HOST_REWRITE, ""))] = selector.TextSelector(
-        selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
-    )
-
     return vol.Schema(fields)
+
+
+def _update_artwork_options(
+    category: str, options: dict[str, Any], submitted: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, str], bool]:
+    """Apply fields from the form the user actually saw and preserve hidden values."""
+    prior_fields = _step2_schema(category, options).schema
+    draft = dict(options)
+    for field in prior_fields:
+        key = field.schema
+        if key in submitted:
+            draft[key] = submitted[key]
+        elif key in (
+            CONF_MAW_SENSOR_TV_INPUT, CONF_MAW_SENSOR_DISCORD_GAME, CONF_MAW_SENSOR_STASH_ACTIVE,
+            CONF_EPG_SENSOR, CONF_FALLBACK_CUSTOM_URL,
+        ):
+            draft[key] = None
+    if CONF_EPG_SENSOR_MAP in submitted:
+        draft[CONF_EPG_SENSOR_MAP] = _parse_epg_sensor_map(submitted[CONF_EPG_SENSOR_MAP])
+
+    next_fields = _step2_schema(category, draft).schema
+    if set(next_fields) - set(prior_fields):
+        return draft, {}, True
+
+    if draft.get(CONF_FALLBACK_MODE) == FALLBACK_CUSTOM_URL_MODE:
+        url = str(draft.get(CONF_FALLBACK_CUSTOM_URL) or "").strip()
+        try:
+            parsed = urlsplit(url)
+            valid_url = parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+        except ValueError:
+            valid_url = False
+        if not valid_url or any(char.isspace() for char in url):
+            return draft, {CONF_FALLBACK_CUSTOM_URL: "invalid_fallback_url"}, True
+        draft[CONF_FALLBACK_CUSTOM_URL] = url
+
+    draft[CONF_RATIO] = draft.get(CONF_RATIO, DEFAULT_RATIO)
+    draft[CONF_ARTWORK_WIDTH], draft[CONF_ARTWORK_HEIGHT] = _ratio_to_dims(
+        draft[CONF_RATIO],
+        int(draft.get(CONF_ARTWORK_WIDTH, DEFAULT_ARTWORK_WIDTH)),
+        int(draft.get(CONF_ARTWORK_HEIGHT, DEFAULT_ARTWORK_HEIGHT)),
+    )
+    draft.pop(_ARTWORK_ADVANCED, None)
+    return draft, {}, False
 
 
 def _step3_schema(opts: dict[str, Any], maw_sources: list[str], control_map: dict[str, str], *, force_combined: bool = False) -> vol.Schema:
@@ -479,47 +482,11 @@ class MediaCoverArtConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_artwork(self, user_input: dict[str, Any] | None = None):
         category = self._step1.get(CONF_CATEGORY, CATEGORY_AUTO)
         if user_input is not None:
-            draft = {**self._step2, **user_input}
-            prev_ratio = self._step2.get(CONF_RATIO, DEFAULT_RATIO)
-            prev_fallback = self._step2.get(CONF_FALLBACK_MODE, FALLBACK_PLACEHOLDER)
-            new_ratio = user_input.get(CONF_RATIO, prev_ratio)
-            new_fallback = user_input.get(CONF_FALLBACK_MODE, prev_fallback)
-            if (new_ratio == RATIO_CUSTOM) != (prev_ratio == RATIO_CUSTOM) or (new_fallback == FALLBACK_CUSTOM_URL_MODE) != (prev_fallback == FALLBACK_CUSTOM_URL_MODE):
-                self._step2 = draft
-                return self.async_show_form(step_id="artwork", data_schema=_step2_schema(category, draft))
-
-            ratio = draft.get(CONF_RATIO, DEFAULT_RATIO)
-            width, height = _ratio_to_dims(ratio, int(draft.get(CONF_ARTWORK_WIDTH, DEFAULT_ARTWORK_WIDTH)), int(draft.get(CONF_ARTWORK_HEIGHT, DEFAULT_ARTWORK_HEIGHT)))
-            self._step2 = {
-                CONF_RATIO: ratio,
-                CONF_ARTWORK_WIDTH: width,
-                CONF_ARTWORK_HEIGHT: height,
-                CONF_FALLBACK_MODE: draft.get(CONF_FALLBACK_MODE, FALLBACK_PLACEHOLDER),
-                CONF_FALLBACK_CUSTOM_URL: draft.get(CONF_FALLBACK_CUSTOM_URL, ""),
-                CONF_TMDB_API_KEY: draft.get(CONF_TMDB_API_KEY, ""),
-                CONF_IGDB_CLIENT_ID: draft.get(CONF_IGDB_CLIENT_ID, ""),
-                CONF_IGDB_CLIENT_SECRET: draft.get(CONF_IGDB_CLIENT_SECRET, ""),
-                CONF_STEAMGRIDDB_API_KEY: draft.get(CONF_STEAMGRIDDB_API_KEY, ""),
-                CONF_FANART_API_KEY: draft.get(CONF_FANART_API_KEY, ""),
-                CONF_PORNDB_API_KEY: draft.get(CONF_PORNDB_API_KEY, ""),
-                CONF_AEBN_API_KEY: draft.get(CONF_AEBN_API_KEY, ""),
-                CONF_EPG_SENSOR: draft.get(CONF_EPG_SENSOR),
-                CONF_EPG_SENSOR_MAP: _parse_epg_sensor_map(
-                    draft.get(CONF_EPG_SENSOR_MAP)
-                ),
-                CONF_EPG_FULL_LOOKUP_CHANNELS: list(
-                    draft.get(CONF_EPG_FULL_LOOKUP_CHANNELS, DEFAULT_EPG_FULL_LOOKUP_CHANNELS)
-                ),
-                CONF_MAW_SENSOR_TV_INPUT: draft.get(
-                    CONF_MAW_SENSOR_TV_INPUT, DEFAULT_MAW_SENSOR_TV_INPUT
-                ),
-                CONF_MAW_SENSOR_DISCORD_GAME: draft.get(
-                    CONF_MAW_SENSOR_DISCORD_GAME, DEFAULT_MAW_SENSOR_DISCORD_GAME
-                ),
-                CONF_MAW_SENSOR_STASH_ACTIVE: draft.get(
-                    CONF_MAW_SENSOR_STASH_ACTIVE, DEFAULT_MAW_SENSOR_STASH_ACTIVE
-                ),
-            }
+            self._step2, errors, repeat = _update_artwork_options(category, self._step2, user_input)
+            if repeat:
+                return self.async_show_form(
+                    step_id="artwork", data_schema=_step2_schema(category, self._step2), errors=errors
+                )
             if self._entity_kind == ENTITY_KIND_WRAPPER_COMBINED:
                 self._step3[CONF_CREATE_COMBINED] = True
                 return await self.async_step_combined()
@@ -600,18 +567,23 @@ class MediaCoverArtConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return MediaCoverArtOptionsFlow(config_entry)
 
 
-class MediaCoverArtOptionsFlow(config_entries.OptionsFlowWithConfigEntry):
+class MediaCoverArtOptionsFlow(config_entries.OptionsFlow):
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        super().__init__(config_entry)
+        self._entry = config_entry
         self._step1_opts: dict[str, Any] = {}
         self._artwork_opts: dict[str, Any] = {}
         self._combined_opts: dict[str, Any] = {}
 
     def _current_opts(self) -> dict[str, Any]:
-        opts = dict(self.config_entry.options)
-        for key in (CONF_CATEGORY, CONF_DISPLAY_NAME):
-            if key not in opts:
-                opts[key] = self.config_entry.data.get(key, "")
+        opts = dict(self._entry.options)
+        artwork_fields = _step2_schema(
+            CATEGORY_AUTO, {**self._entry.data, **opts, _ARTWORK_ADVANCED: True}
+        ).schema
+        for key in artwork_fields:
+            if key.schema != _ARTWORK_ADVANCED and key.schema in self._entry.data:
+                opts.setdefault(key.schema, self._entry.data[key.schema])
+        opts.setdefault(CONF_CATEGORY, self._entry.data.get(CONF_CATEGORY) or CATEGORY_AUTO)
+        opts.setdefault(CONF_DISPLAY_NAME, self._entry.data.get(CONF_DISPLAY_NAME, ""))
         return opts
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
@@ -621,6 +593,8 @@ class MediaCoverArtOptionsFlow(config_entries.OptionsFlowWithConfigEntry):
                 CONF_CATEGORY: user_input.get(CONF_CATEGORY, CATEGORY_AUTO),
                 CONF_DISPLAY_NAME: str(user_input.get(CONF_DISPLAY_NAME, "")).strip(),
             }
+            if not opts.get(CONF_CREATE_WRAPPER, self._entry.data.get(CONF_CREATE_WRAPPER, True)):
+                return await self.async_step_combined()
             return await self.async_step_artwork()
 
         return self.async_show_form(
@@ -633,52 +607,18 @@ class MediaCoverArtOptionsFlow(config_entries.OptionsFlowWithConfigEntry):
         )
 
     async def async_step_artwork(self, user_input: dict[str, Any] | None = None):
-        opts = self._current_opts()
+        opts = self._artwork_opts or self._current_opts()
         category = self._step1_opts.get(CONF_CATEGORY, opts.get(CONF_CATEGORY, CATEGORY_AUTO))
+        errors = {}
         if user_input is not None:
-            draft = {**self._artwork_opts, **user_input}
-            prev_ratio = self._artwork_opts.get(CONF_RATIO, opts.get(CONF_RATIO, DEFAULT_RATIO))
-            prev_fallback = self._artwork_opts.get(CONF_FALLBACK_MODE, opts.get(CONF_FALLBACK_MODE, FALLBACK_PLACEHOLDER))
-            new_ratio = user_input.get(CONF_RATIO, prev_ratio)
-            new_fallback = user_input.get(CONF_FALLBACK_MODE, prev_fallback)
-            if (new_ratio == RATIO_CUSTOM) != (prev_ratio == RATIO_CUSTOM) or (new_fallback == FALLBACK_CUSTOM_URL_MODE) != (prev_fallback == FALLBACK_CUSTOM_URL_MODE):
-                self._artwork_opts = draft
-                return self.async_show_form(step_id="artwork", data_schema=_step2_schema(category, {**opts, **draft}))
-            ratio = draft.get(CONF_RATIO, opts.get(CONF_RATIO, DEFAULT_RATIO))
-            width, height = _ratio_to_dims(ratio, int(draft.get(CONF_ARTWORK_WIDTH, opts.get(CONF_ARTWORK_WIDTH, DEFAULT_ARTWORK_WIDTH))), int(draft.get(CONF_ARTWORK_HEIGHT, opts.get(CONF_ARTWORK_HEIGHT, DEFAULT_ARTWORK_HEIGHT))))
-            self._artwork_opts = {
-                CONF_RATIO: ratio,
-                CONF_ARTWORK_WIDTH: width,
-                CONF_ARTWORK_HEIGHT: height,
-                CONF_FALLBACK_MODE: draft.get(CONF_FALLBACK_MODE, FALLBACK_PLACEHOLDER),
-                CONF_FALLBACK_CUSTOM_URL: draft.get(CONF_FALLBACK_CUSTOM_URL, ""),
-                CONF_TMDB_API_KEY: draft.get(CONF_TMDB_API_KEY, ""),
-                CONF_IGDB_CLIENT_ID: draft.get(CONF_IGDB_CLIENT_ID, ""),
-                CONF_IGDB_CLIENT_SECRET: draft.get(CONF_IGDB_CLIENT_SECRET, ""),
-                CONF_STEAMGRIDDB_API_KEY: draft.get(CONF_STEAMGRIDDB_API_KEY, ""),
-                CONF_FANART_API_KEY: draft.get(CONF_FANART_API_KEY, ""),
-                CONF_PORNDB_API_KEY: draft.get(CONF_PORNDB_API_KEY, ""),
-                CONF_AEBN_API_KEY: draft.get(CONF_AEBN_API_KEY, ""),
-                CONF_EPG_SENSOR: draft.get(CONF_EPG_SENSOR),
-                CONF_EPG_SENSOR_MAP: _parse_epg_sensor_map(
-                    draft.get(CONF_EPG_SENSOR_MAP)
-                ),
-                CONF_EPG_FULL_LOOKUP_CHANNELS: list(
-                    draft.get(CONF_EPG_FULL_LOOKUP_CHANNELS, DEFAULT_EPG_FULL_LOOKUP_CHANNELS)
-                ),
-                CONF_MAW_SENSOR_TV_INPUT: draft.get(
-                    CONF_MAW_SENSOR_TV_INPUT, DEFAULT_MAW_SENSOR_TV_INPUT
-                ),
-                CONF_MAW_SENSOR_DISCORD_GAME: draft.get(
-                    CONF_MAW_SENSOR_DISCORD_GAME, DEFAULT_MAW_SENSOR_DISCORD_GAME
-                ),
-                CONF_MAW_SENSOR_STASH_ACTIVE: draft.get(
-                    CONF_MAW_SENSOR_STASH_ACTIVE, DEFAULT_MAW_SENSOR_STASH_ACTIVE
-                ),
-            }
-            return await self.async_step_combined()
+            opts, errors, repeat = _update_artwork_options(category, opts, user_input)
+            self._artwork_opts = opts
+            if not repeat:
+                return await self.async_step_combined()
 
-        return self.async_show_form(step_id="artwork", data_schema=_step2_schema(category, opts))
+        return self.async_show_form(
+            step_id="artwork", data_schema=_step2_schema(category, opts), errors=errors
+        )
 
     async def async_step_combined(self, user_input: dict[str, Any] | None = None):
         opts = self._current_opts()
@@ -709,9 +649,10 @@ class MediaCoverArtOptionsFlow(config_entries.OptionsFlowWithConfigEntry):
             if not errors:
                 combined_sources = list(draft.get(CONF_COMBINED_SOURCES, [])) if auto_priority else _combined_slots_to_sources(draft)
                 new_options = {
-                    **self._step1_opts,
+                    **self._entry.options,
                     **self._artwork_opts,
-                    CONF_CREATE_WRAPPER: opts.get(CONF_CREATE_WRAPPER, True),
+                    **self._step1_opts,
+                    CONF_CREATE_WRAPPER: opts.get(CONF_CREATE_WRAPPER, self._entry.data.get(CONF_CREATE_WRAPPER, True)),
                     CONF_CREATE_COMBINED: create_combined,
                     CONF_COMBINED_NAME: combined_name,
                     CONF_COMBINED_SOURCES: combined_sources,

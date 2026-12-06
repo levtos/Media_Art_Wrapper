@@ -17,7 +17,6 @@ from .const import (
     CMP_ROLE_ATV,
     CMP_ROLE_HOMEPODS,
     CMP_ROLE_OTHER,
-    CMP_ROLE_PS5,
     CMP_ROLE_STASH,
     CMP_ROLES,
     COMBINED_NUM_SOURCE_SLOTS,

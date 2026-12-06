@@ -27,6 +27,12 @@ class ArtworkQuery:
     channel_name: str = ""      # raw channel name from app_name / EPG
     epg_full_lookup_channels: set[str] = field(default_factory=set)
 
+    country: str | None = None
+    failures: set[str] = field(default_factory=set)
+
+    def record_failure(self, reason: str) -> None:
+        self.failures.add(reason)
+
 
 @dataclass(slots=True)
 class ArtworkResult:

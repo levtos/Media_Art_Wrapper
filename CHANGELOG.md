@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.2.2 (2026-12-06)
+
+- Fehlerhafte native Bild-URLs geben die Suche für weitere Artwork-Anbieter frei. Der Musikabgleich berücksichtigt gemeinsame Künstlerangaben, Singles und Versionen.
+- Die automatische Kategorie wertet Medieninformationen auch ohne Zusatzsensoren aus. Optionale Sensoren sind abwählbar, und die erweiterten Einstellungen sind in Einrichtung und Optionen gleich aufgebaut.
+- Bild-, Kamera- und Medienplayer-Entitäten verwenden denselben konfigurierten Fallback. Der Statussensor zeigt Fehlergründe und den verwendeten Fallback an.
+- Schnelle Medienwechsel verwerfen verspätete Ergebnisse. Temporäre Provider-Fehler sperren Spiele nicht dauerhaft, und ein kurzer Musikcache spart wiederholte Suchanfragen.
+- Als Mindestversion ist Home Assistant Core 2024.12 angegeben. Der Coordinator übergibt den Config Entry ausdrücklich an Core.
+
 ## 3.2.1 (2026-08-23)
 
 ### New Features

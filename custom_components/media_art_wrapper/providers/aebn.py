@@ -49,7 +49,7 @@ class AEBNProvider(ArtworkProvider):
                     return None
                 payload: dict[str, Any] = await resp.json(**_JSON_KW)
         except Exception as err:
-            _LOGGER.debug("AEBN lookup failed for %r: %s", title, err)
+            _LOGGER.debug("AEBN lookup failed for %r: %s", title, type(err).__name__)
             return None
 
         items = payload.get("items") if isinstance(payload, dict) else None

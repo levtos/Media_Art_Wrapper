@@ -43,7 +43,7 @@ class TMDbProvider(ArtworkProvider):
                     resp.raise_for_status()
                     payload: dict[str, Any] = await resp.json(**_JSON_KW)
             except Exception as err:
-                _LOGGER.debug("TMDb search failed for %r: %s", candidate, err)
+                _LOGGER.debug("TMDb search failed for %r: %s", candidate, type(err).__name__)
                 continue
             results = payload.get("results") if isinstance(payload, dict) else None
             if isinstance(results, list) and results:
@@ -80,7 +80,7 @@ class TMDbProvider(ArtworkProvider):
                         ct = resp.headers.get("Content-Type", "image/jpeg")
                         image = await resp.read()
                 except Exception as err:
-                    _LOGGER.debug("TMDb episode still fetch failed: %s", err)
+                    _LOGGER.debug("TMDb episode still fetch failed: %s", type(err).__name__)
                     image = None
                 if image:
                     return ArtworkResult(
@@ -103,7 +103,7 @@ class TMDbProvider(ArtworkProvider):
                 ct = resp.headers.get("Content-Type", "image/jpeg")
                 image = await resp.read()
         except Exception as err:
-            _LOGGER.debug("TMDb image fetch failed: %s", err)
+            _LOGGER.debug("TMDb image fetch failed: %s", type(err).__name__)
             return None
 
         if not image:

@@ -1,20 +1,14 @@
 """PornDB provider (REST, §6.4 prio 3).
 
-The public ``/scenes/search`` endpoint accepts an optional Bearer token.
-With a key, results are richer and rate-limits relax; without a key
-the same query path is tried but may return nothing — graceful None
-either way.
+Search the current ThePornDB scenes endpoint with optional Bearer authentication.
 """
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from .base import ArtworkProvider, ArtworkQuery, ArtworkResult
 
-_LOGGER = logging.getLogger(__name__)
-
-PORNDB_SEARCH_URL = "https://api.porndb.me/scenes/search"
+PORNDB_SEARCH_URL = "https://api.theporndb.net/scenes"
 _JSON_KW = {"content_type": None}
 
 
@@ -37,19 +31,14 @@ class PornDBProvider(ArtworkProvider):
         if not title:
             return None
 
-        try:
-            async with session.get(
-                PORNDB_SEARCH_URL,
-                params={"q": title, "limit": 1},
-                headers=self._headers(),
-                timeout=10,
-            ) as resp:
-                if resp.status != 200:
-                    return None
-                payload: dict[str, Any] = await resp.json(**_JSON_KW)
-        except Exception as err:
-            _LOGGER.debug("PornDB lookup failed for %r: %s", title, err)
-            return None
+        async with session.get(
+            PORNDB_SEARCH_URL,
+            params={"parse": title},
+            headers=self._headers(),
+            timeout=10,
+        ) as resp:
+            resp.raise_for_status()
+            payload: dict[str, Any] = await resp.json(**_JSON_KW)
 
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, list) or not data:

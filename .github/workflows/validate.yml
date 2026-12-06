@@ -1,0 +1,70 @@
+name: Validate integration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - core: "2024.12.0"
+            python: "3.12"
+            compatibility: "josepy<2"
+          - core: "2026.12.0"
+            python: "3.14"
+            compatibility: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install Home Assistant and the camera platform requirements
+        env:
+          HA_CORE: ${{ matrix.core }}
+          COMPATIBILITY_REQUIREMENT: ${{ matrix.compatibility }}
+        run: |
+          requirements=("homeassistant==$HA_CORE" pytest ruff)
+          if [[ -n "$COMPATIBILITY_REQUIREMENT" ]]; then
+            requirements+=("$COMPATIBILITY_REQUIREMENT")
+          fi
+          python -m pip install "${requirements[@]}"
+          python - <<'PY'
+          import json
+          from importlib.util import find_spec
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          components = Path(find_spec("homeassistant").origin).parent / "components"
+          requirements = {
+              requirement
+              for platform in ("camera", "stream")
+              for requirement in json.loads(
+                  (components / platform / "manifest.json").read_text()
+              )["requirements"]
+          }
+          subprocess.run([sys.executable, "-m", "pip", "install", *sorted(requirements)], check=True)
+          PY
+      - run: python -m pytest -q
+      - run: python -m ruff check --select E9,F custom_components/media_art_wrapper tests
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hacs/action@main
+        with:
+          category: integration

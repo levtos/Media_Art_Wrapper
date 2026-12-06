@@ -6,7 +6,7 @@ import time
 from typing import Any
 
 from .base import ArtworkProvider, ArtworkQuery, ArtworkResult
-from .game_db import get_title, touch_title, update_title
+from .game_db import cached_game_cover, touch_title, update_title
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ async def _get_access_token(session, client_id: str, client_secret: str) -> str 
             resp.raise_for_status()
             data: dict[str, Any] = await resp.json(**_JSON_KW)
     except Exception as err:
-        _LOGGER.debug("IGDB token request failed: %s", err)
+        _LOGGER.debug("IGDB token request failed: %s", type(err).__name__)
         return None
 
     token = data.get("access_token")
@@ -68,11 +68,8 @@ class IGDBProvider(ArtworkProvider):
             return None
 
         db_entry = await touch_title(title)
-        if db_entry.get("lookup_failed"):
-            return None
-        cached_cover = db_entry.get("cover_url")
-        if isinstance(cached_cover, str) and cached_cover:
-            return ArtworkResult(provider_name="igdb", image_url=cached_cover, confidence=0.95)
+        if cached := await cached_game_cover(session, query, db_entry, "igdb", 0.95):
+            return cached
 
         token = await _get_access_token(session, self._client_id, self._client_secret)
         if not token:
@@ -84,7 +81,8 @@ class IGDBProvider(ArtworkProvider):
         }
 
         # Search for the game
-        search_body = f'search "{title}"; fields id,name,cover; limit 5;'
+        safe_title = title.replace(chr(92), chr(92) * 2).replace('"', chr(92) + '"')
+        search_body = f'search "{safe_title}"; fields id,name,cover; limit 5;'
         try:
             async with session.post(
                 IGDB_GAMES_URL,
@@ -95,12 +93,10 @@ class IGDBProvider(ArtworkProvider):
                 resp.raise_for_status()
                 games: list[dict[str, Any]] = await resp.json(**_JSON_KW)
         except Exception as err:
-            _LOGGER.debug("IGDB game search failed for %r: %s", title, err)
-            await update_title(title, lookup_failed=True)
+            _LOGGER.debug("IGDB game search failed for %r: %s", title, type(err).__name__)
             return None
 
         if not isinstance(games, list) or not games:
-            await update_title(title, lookup_failed=True)
             return None
 
         # Pick the first game that has a cover ID
@@ -114,7 +110,6 @@ class IGDBProvider(ArtworkProvider):
                 break
 
         if cover_id is None:
-            await update_title(title, lookup_failed=True)
             return None
 
         # Fetch cover URL
@@ -129,17 +124,14 @@ class IGDBProvider(ArtworkProvider):
                 resp.raise_for_status()
                 covers: list[dict[str, Any]] = await resp.json(**_JSON_KW)
         except Exception as err:
-            _LOGGER.debug("IGDB cover fetch failed: %s", err)
-            await update_title(title, lookup_failed=True)
+            _LOGGER.debug("IGDB cover fetch failed: %s", type(err).__name__)
             return None
 
         if not isinstance(covers, list) or not covers:
-            await update_title(title, lookup_failed=True)
             return None
 
         image_id = covers[0].get("image_id") if isinstance(covers[0], dict) else None
         if not isinstance(image_id, str):
-            await update_title(title, lookup_failed=True)
             return None
 
         # Request highest available quality for preset >=2K
@@ -152,15 +144,13 @@ class IGDBProvider(ArtworkProvider):
                 ct = resp.headers.get("Content-Type", "image/jpeg")
                 image = await resp.read()
         except Exception as err:
-            _LOGGER.debug("IGDB image download failed: %s", err)
-            await update_title(title, lookup_failed=True)
+            _LOGGER.debug("IGDB image download failed: %s", type(err).__name__)
             return None
 
         if not image:
-            await update_title(title, lookup_failed=True)
             return None
 
-        await update_title(title, igdb_id=cover_id, cover_url=url, lookup_failed=False)
+        await update_title(title, igdb_id=cover_id, igdb_cover_url=url, cover_url=url, lookup_failed=False)
         return ArtworkResult(
             provider_name="igdb",
             image_url=url,

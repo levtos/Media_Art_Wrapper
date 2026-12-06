@@ -4,19 +4,22 @@ A Home Assistant custom integration that fetches cover art for any `media_player
 
 Designed for use-cases where the source player provides no artwork — most notably internet radio streams, but equally useful for games and TV.
 
-## Providers
+## Artwork resolution
 
 | Provider | Use-case | API key |
 |---|---|---|
 | **iTunes** (Apple Search API) | Music — tracks, singles, albums | None |
 | **MusicBrainz + Cover Art Archive** | Music — open-source fallback | None |
-| **TV** | TV channel logos, movies & series (iTunes TV, TVMaze, Wikipedia) | None |
+| **TVMaze, iTunes TV and Wikimedia** | TV programmes and channel logos | None |
+| **TMDb** | Films, episodes and series | API key |
+| **Fanart.tv** | TV artwork and logos | API key |
 | **IGDB** | Game database — canonical covers for PC, console and Blizzard games | Twitch credentials |
 | **SteamGridDB** | Community game artwork and logos | API key |
 | **Battle.net** | Blizzard games such as Hearthstone, Overwatch, WoW and Diablo | None |
 | **Steam** | Last-resort Steam game artwork | None |
+| **Local Stash, StashDB, ThePornDB and AEBN** | Stash scene artwork | Provider-specific credentials |
 
-Up to **5 providers** can be enabled in priority order. The integration tries each in turn and uses the first successful result.
+A usable native image takes precedence for most media. Games try IGDB → SteamGridDB → Battle.net → Steam before native artwork. The resolver evaluates candidates in provider order and can replace a weaker match with a stronger one. For music, it compares normalized titles and artist credits, prefers matching versions and looks up the configured country before trying the US storefront.
 
 ## Entities
 
@@ -31,20 +34,19 @@ For each configured source player the following entities are created:
 
 ## Features
 
-- **Provider priority slots** — choose up to 5 providers in order; first match wins
-- **Staged title fallback** — tries original title (e.g. `Song (Remix)`) then stripped title (`Song`), then swapped artist/title order (catches stations that transmit them reversed)
-- **Artwork size presets** — square (300 – 1000 px) and portrait formats (600 × 900, 1200 × 1800) for game artwork
-- **Persistent last cover** — keeps the previous cover visible while the next one loads
-- **No-cover fallback** — shows a neutral SVG instead of a broken image
-- **Track-keyed caching** — only fetches when `(artist, title, album)` actually changes
-- **Config entry options flow** — change providers and artwork size without re-adding the integration
+- **Artwork sizes** include 2000 × 2000, 3000 × 3000, 1600 × 1200, 1920 × 1080 and custom dimensions. The result depends on the sizes offered by the provider.
+- **Fallbacks** include the default PNG placeholder, a service logo and a custom HTTP(S) image.
+- **Music caching** reuses recent matching artwork and briefly remembers a completed lookup with no match. Provider outages and invalid images remain retriable.
+- **Game caching** retains successful cover URLs and existing local logo overrides. An expired cover URL can be refreshed.
 - **Shared game resolver** — external integrations can call `async_resolve_game_artwork()` and reuse the configured gaming provider chain
 
 ## Installation
 
-### HACS (recommended)
+The integration requires **Home Assistant Core 2024.12.0 or later**. The Coordinator uses Core's explicit config-entry argument.
 
-1. HACS → ⋮ → *Custom repositories* → add this repository URL → type **Integration**
+### Marketplace or HACS
+
+1. In Marketplace or standalone HACS, open *Custom repositories* and add this repository as an integration.
 2. Install *Media Art Wrapper*
 3. Restart Home Assistant
 
@@ -56,9 +58,11 @@ Copy `custom_components/media_art_wrapper/` to `<config>/custom_components/media
 
 **Settings → Devices & Services → Add Integration → Media Art Wrapper**
 
-1. Select the source `media_player` entity
-2. Choose providers and their priority order
-3. Choose artwork dimensions (or use a preset)
+1. Select the source `media_player` entity and choose an artwork size.
+2. Keep **Auto** for detection from media metadata, or explicitly choose a category.
+3. Enable **Advanced artwork settings** to configure optional TV input, EPG, Discord and Stash sensors, channel mappings and provider credentials. Clear an entity selector and save to remove the sensor assignment.
+
+The default placeholder works without further configuration. The custom fallback requires a full image URL only when selected. Existing installations can edit these settings through **Configure**. The optional Combined Media Player and its Image entity use source priority and support per-source transport delegates. The [Music Assistant provider](music_assistant_provider/README.md) is available separately.
 
 ## Lovelace
 
@@ -84,7 +88,7 @@ logger:
     custom_components.media_art_wrapper: debug
 ```
 
-The sensor entity (`sensor.*_cover_status`) exposes `provider`, `artwork_url`, `track_key`, and `last_error` as attributes — useful for diagnosing why a cover was not found.
+The sensor entity (`sensor.*_cover_status`) exposes `provider`, `track_key`, `last_error`, `artwork_diagnostics` and `fallback`. The diagnostic attributes distinguish missing metadata, unknown category, no match, provider connection or API errors, rate limits, invalid URLs and cached misses. Some providers currently report a miss when their own request fails.
 
 ## Known limitations
 

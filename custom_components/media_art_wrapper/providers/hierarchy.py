@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+import asyncio
 from io import BytesIO
 from typing import Any
 
@@ -29,8 +30,8 @@ from ..const import (
     SCENARIO_TV_OUT_OF_LIST,
     channel_in_epg_list,
 )
-from ..helpers import FALLBACK_IMAGE, service_logo
-from . import build_provider_instances, get_providers, resolve_cover
+from ..helpers import service_logo
+from . import build_provider_instances, ensure_image, get_providers, resolve_cover
 from .base import ArtworkProvider, ArtworkQuery, ArtworkResult
 from .steamgriddb import SteamGridDBProvider
 
@@ -110,11 +111,11 @@ def detect_scenario(
 # Result wrappers
 # ---------------------------------------------------------------------------
 
-def _service_logo_result(name: str | None) -> ArtworkResult | None:
+async def _service_logo_result(name: str | None) -> ArtworkResult | None:
     """Wrap helpers.service_logo() bytes as an ArtworkResult, or None."""
     if not name:
         return None
-    logo = service_logo(name)
+    logo = await asyncio.to_thread(service_logo, name)
     if not logo:
         return None
     return ArtworkResult(
@@ -135,17 +136,6 @@ def _channel_icon_result(channel_icon: str) -> ArtworkResult | None:
         confidence=0.5,
         image=None,
         content_type="image/jpeg",
-    )
-
-
-def _placeholder_result() -> ArtworkResult:
-    """§2.3 prio 8 — last-resort placeholder image."""
-    return ArtworkResult(
-        provider_name="placeholder",
-        image_url=None,
-        confidence=0.0,
-        image=FALLBACK_IMAGE,
-        content_type="image/png",
     )
 
 
@@ -324,10 +314,8 @@ async def resolve_hierarchy(
 ) -> ArtworkResult | None:
     """Run the §2.3 provider chain matching *scenario*.
 
-    Returns an ArtworkResult (possibly with confidence=0 for the §2.3 prio 8
-    placeholder), or ``None`` only when SCENARIO_FALLBACK runs the legacy
-    category chain and that chain returns nothing — preserves backward-compat
-    behaviour where the caller decides what to do with an empty result.
+    Returns None when neither a provider nor a scenario-specific image succeeds.
+    The caller owns the configured fallback.
 
     When *badge_game_title* is set, the §2.4 badge overlay is composited
     over the primary cover unless the primary IS the game (SCENARIO_GAME)
@@ -341,31 +329,29 @@ async def resolve_hierarchy(
 
     if s == SCENARIO_ATV_NO_TITLE:
         # §2.3 prio 2 — App-Logo
-        result = _service_logo_result(app_name) or _placeholder_result()
+        result = await _service_logo_result(app_name)
     elif s == SCENARIO_ATV_TITLE:
         # §2.3 prio 3 — TMDb / iTunes Content-Lookup
         primary = await resolve_cover(
             session, query, _chain(["tmdb", "itunes"], options), options=options
         )
-        result = primary or _service_logo_result(app_name) or _placeholder_result()
+        result = primary or await _service_logo_result(app_name)
     elif s == SCENARIO_GAME:
-        # §2.3 prio 4 — IGDB → SteamGridDB (Steam Store as no-key fallback)
+        # Use the same game providers as the public resolver.
         primary = await resolve_cover(
             session,
             query,
-            _chain(["igdb", "steamgriddb", "steam"], options),
+            get_providers("gaming", options),
             options=options,
         )
-        result = primary or _service_logo_result(app_name) or _placeholder_result()
+        result = primary or await _service_logo_result(app_name)
     elif s == SCENARIO_STASH:
         # §2.3 prio 5 — Stash → StashDB → PornDB → AEBN
-        # TODO Schritt 7 (§3.2 / §6): provider classes not yet wired;
-        # get_providers(CATEGORY_ADULT, ...) currently returns [].
         adult = get_providers(CATEGORY_ADULT, options)
         primary = None
         if adult:
             primary = await resolve_cover(session, query, adult, options=options)
-        result = primary or _service_logo_result(app_name) or _placeholder_result()
+        result = primary or await _service_logo_result(app_name)
     elif s == SCENARIO_TV_IN_LIST:
         # §2.3 prio 6 — EPG-Lookup → Programmtitel → Cover (TVMaze / TMDb)
         primary = await resolve_cover(
@@ -377,17 +363,19 @@ async def resolve_hierarchy(
         result = (
             primary
             or _channel_icon_result(query.channel_icon)
-            or _service_logo_result(query.channel_name)
-            or _placeholder_result()
         )
+        if result is None or not await ensure_image(session, query, result):
+            result = await _service_logo_result(query.channel_name)
     elif s == SCENARIO_TV_OUT_OF_LIST:
-        # §2.3 prio 7 — Sender-Logo direkt
-        result = (
-            _service_logo_result(query.channel_name)
-            or _channel_icon_result(query.channel_icon)
-            or _service_logo_result(app_name)
-            or _placeholder_result()
-        )
+        # The configured channel logo is the regular artwork for this scenario.
+        result = await _service_logo_result(query.channel_name)
+        if result is None and (icon := _channel_icon_result(query.channel_icon)):
+            if await ensure_image(session, query, icon):
+                result = icon
+        if result is None:
+            result = await resolve_cover(
+                session, query, get_providers(fallback_category, options), options=options
+            )
     else:
         # SCENARIO_FALLBACK — legacy behaviour: run configured category chain.
         # Returning None preserves the existing CoverCoordinator semantics
@@ -396,7 +384,7 @@ async def resolve_hierarchy(
             session, query, get_providers(fallback_category, options), options=options
         )
 
-    if result is None:
+    if result is None or not await ensure_image(session, query, result):
         return None
 
     # §2.4 — apply badge overlay when a Discord game-context is active and
