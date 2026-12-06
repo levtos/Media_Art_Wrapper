@@ -14,12 +14,12 @@
           "entity_kind": "Choose whether to create a wrapper player, a combined player, or both.",
           "source_entity_id": "The media player entity whose artwork will be resolved. Required for wrapper types.",
           "display_name": "Friendly name shown in Home Assistant. Leave blank to use the player name.",
-          "category": "Determines which artwork providers are used. Choose Auto to try all providers."
+          "category": "Automatic uses media information and any configured context sensors."
         }
       },
       "artwork": {
         "title": "Media Art Wrapper — Artwork",
-        "description": "Configure the artwork image dimensions, fallback behaviour, and optional API keys.",
+        "description": "Choose the image size. With the default settings, the integration uses a placeholder when artwork is unavailable.",
         "data": {
           "ratio": "Aspect ratio",
           "artwork_width": "Custom width (px)",
@@ -33,12 +33,17 @@
           "fanart_api_key": "Fanart.tv API key (optional, TV)",
           "porndb_api_key": "PornDB API key (optional, theporndb.net)",
           "aebn_api_key": "AEBN API key (optional)",
-          "epg_sensor": "EPG sensor (optional, catch-all)",
+          "epg_sensor": "Default EPG sensor",
           "epg_sensor_map": "Per-channel EPG sensor (one line: channel=sensor.id)",
           "epg_full_lookup_channels": "EPG channels with full lookup",
-          "maw_sensor_tv_input": "Sensor: active TV source (§2.3)",
-          "maw_sensor_discord_game": "Sensor: Discord game (§2.3)",
-          "maw_sensor_stash_active": "Sensor: Stash active (§2.3, optional)"
+          "maw_sensor_tv_input": "Active TV input",
+          "maw_sensor_discord_game": "Active Discord game",
+          "maw_sensor_stash_active": "Stash activity",
+          "artwork_advanced": "Advanced artwork settings",
+          "stash_url": "Stash server URL",
+          "stash_api_key": "Stash API key",
+          "stash_host_rewrite": "Replace Stash artwork host",
+          "stashdb_api_key": "StashDB API key"
         },
         "data_description": {
           "ratio": "Preset dimensions for the artwork image. Choose Custom to enter exact pixel values.",
@@ -53,12 +58,17 @@
           "fanart_api_key": "Optional. Enables TV show logos and posters from Fanart.tv.",
           "porndb_api_key": "Optional Bearer token for theporndb.net (§6.4 prio 3). Without a key the public endpoint is tried but may return nothing.",
           "aebn_api_key": "Optional Bearer token for AEBN's affiliate API (§6.4 prio 4). Most calls return nothing without a key.",
-          "epg_sensor": "Catch-all sensor of the HA-EPG integration. Used when the active channel has no entry in the per-channel map below.",
+          "epg_sensor": "Optional. Used when no EPG sensor is configured for the current channel.",
           "epg_sensor_map": "One mapping per line: 'channel=sensor.entity_id'. Channel match is case-insensitive. Falls back to the catch-all sensor when no entry hits.",
           "epg_full_lookup_channels": "Channels for which a full EPG lookup (TVMaze + TMDb) is performed. All other channels just receive their channel_icon directly. Matching is case-insensitive. Default: ARD/ZDF/WDR/arte + public-broadcaster family (§5.1).",
-          "maw_sensor_tv_input": "Default: sensor.tv_active_input (§7.1). Values: ps5/atv/live_tv/tv_on_idle/none — drives the §2.3 artwork hierarchy.",
-          "maw_sensor_discord_game": "Default: sensor.discord_active_game_atomic (§7.1). Numeric sensor (>0 = game active).",
-          "maw_sensor_stash_active": "§7.2 — does not exist yet. Leave empty or provide your own binary_sensor."
+          "maw_sensor_tv_input": "Optional sensor for Apple TV, live TV or console activity.",
+          "maw_sensor_discord_game": "Optional sensor. A numeric value greater than zero indicates game activity.",
+          "maw_sensor_stash_active": "Optional sensor indicating active Stash playback.",
+          "artwork_advanced": "Shows optional context sensors and provider settings.",
+          "stash_url": "URL of your Stash server for local scene artwork.",
+          "stash_api_key": "Required only if your Stash server requires authentication.",
+          "stash_host_rewrite": "Optional. Replaces an internal artwork host with an address accessible to Home Assistant.",
+          "stashdb_api_key": "Enables searches through StashDB."
         }
       },
       "combined": {
@@ -128,6 +138,11 @@
     },
     "abort": {
       "already_configured": "This media player is already configured."
+    },
+    "error": {
+      "invalid_fallback_url": "Enter a complete HTTP or HTTPS image URL.",
+      "source_entity_required": "A media player entity is required for this integration type.",
+      "combined_name_required": "A name is required when the combined player is enabled."
     }
   },
   "options": {
@@ -141,12 +156,12 @@
         },
         "data_description": {
           "display_name": "Friendly name shown in Home Assistant.",
-          "category": "Determines which artwork providers are used. Choose Auto to try all providers."
+          "category": "Automatic uses media information and any configured context sensors."
         }
       },
       "artwork": {
         "title": "Media Art Wrapper — Artwork",
-        "description": "Configure the artwork image dimensions, fallback behaviour, and optional API keys.",
+        "description": "Choose the image size. With the default settings, the integration uses a placeholder when artwork is unavailable.",
         "data": {
           "ratio": "Aspect ratio",
           "artwork_width": "Custom width (px)",
@@ -160,12 +175,17 @@
           "fanart_api_key": "Fanart.tv API key (optional, TV)",
           "porndb_api_key": "PornDB API key (optional, theporndb.net)",
           "aebn_api_key": "AEBN API key (optional)",
-          "epg_sensor": "EPG sensor (optional, catch-all)",
+          "epg_sensor": "Default EPG sensor",
           "epg_sensor_map": "Per-channel EPG sensor (one line: channel=sensor.id)",
           "epg_full_lookup_channels": "EPG channels with full lookup",
-          "maw_sensor_tv_input": "Sensor: active TV source (§2.3)",
-          "maw_sensor_discord_game": "Sensor: Discord game (§2.3)",
-          "maw_sensor_stash_active": "Sensor: Stash active (§2.3, optional)"
+          "maw_sensor_tv_input": "Active TV input",
+          "maw_sensor_discord_game": "Active Discord game",
+          "maw_sensor_stash_active": "Stash activity",
+          "artwork_advanced": "Advanced artwork settings",
+          "stash_url": "Stash server URL",
+          "stash_api_key": "Stash API key",
+          "stash_host_rewrite": "Replace Stash artwork host",
+          "stashdb_api_key": "StashDB API key"
         },
         "data_description": {
           "ratio": "Preset dimensions for the artwork image. Choose Custom to enter exact pixel values.",
@@ -180,12 +200,17 @@
           "fanart_api_key": "Optional. Enables TV show logos and posters from Fanart.tv.",
           "porndb_api_key": "Optional Bearer token for theporndb.net (§6.4 prio 3). Without a key the public endpoint is tried but may return nothing.",
           "aebn_api_key": "Optional Bearer token for AEBN's affiliate API (§6.4 prio 4). Most calls return nothing without a key.",
-          "epg_sensor": "Catch-all sensor of the HA-EPG integration. Used when the active channel has no entry in the per-channel map below.",
+          "epg_sensor": "Optional. Used when no EPG sensor is configured for the current channel.",
           "epg_sensor_map": "One mapping per line: 'channel=sensor.entity_id'. Channel match is case-insensitive. Falls back to the catch-all sensor when no entry hits.",
           "epg_full_lookup_channels": "Channels for which a full EPG lookup (TVMaze + TMDb) is performed. All other channels just receive their channel_icon directly. Matching is case-insensitive. Default: ARD/ZDF/WDR/arte + public-broadcaster family (§5.1).",
-          "maw_sensor_tv_input": "Default: sensor.tv_active_input (§7.1). Values: ps5/atv/live_tv/tv_on_idle/none — drives the §2.3 artwork hierarchy.",
-          "maw_sensor_discord_game": "Default: sensor.discord_active_game_atomic (§7.1). Numeric sensor (>0 = game active).",
-          "maw_sensor_stash_active": "§7.2 — does not exist yet. Leave empty or provide your own binary_sensor."
+          "maw_sensor_tv_input": "Optional sensor for Apple TV, live TV or console activity.",
+          "maw_sensor_discord_game": "Optional sensor. A numeric value greater than zero indicates game activity.",
+          "maw_sensor_stash_active": "Optional sensor indicating active Stash playback.",
+          "artwork_advanced": "Shows optional context sensors and provider settings.",
+          "stash_url": "URL of your Stash server for local scene artwork.",
+          "stash_api_key": "Required only if your Stash server requires authentication.",
+          "stash_host_rewrite": "Optional. Replaces an internal artwork host with an address accessible to Home Assistant.",
+          "stashdb_api_key": "Enables searches through StashDB."
         }
       },
       "combined": {
@@ -253,10 +278,28 @@
           "cmp_sensor_homepods_active": "Default: binary_sensor.homepods_active_atomic (§7.1)."
         }
       }
+    },
+    "error": {
+      "invalid_fallback_url": "Enter a complete HTTP or HTTPS image URL.",
+      "combined_name_required": "A name is required when the combined player is enabled."
     }
   },
-  "errors": {
-    "combined_name_required": "A name is required when the combined player is enabled.",
-    "source_entity_required": "A media player entity is required for this integration type."
+  "selector": {
+    "category": {
+      "options": {
+        "auto": "Automatic",
+        "music": "Music",
+        "streaming": "Films and series",
+        "gaming": "Gaming",
+        "tv": "Live TV"
+      }
+    },
+    "fallback_mode": {
+      "options": {
+        "placeholder": "Placeholder icon",
+        "service_logo": "Service logo",
+        "custom_url": "Custom image URL"
+      }
+    }
   }
 }

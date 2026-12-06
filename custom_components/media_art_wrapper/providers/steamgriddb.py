@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from .base import ArtworkProvider, ArtworkQuery, ArtworkResult
-from .game_db import touch_title, update_title
+from .game_db import cached_game_cover, touch_title, update_title
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,6 +99,8 @@ async def _steam_find_appid(session, title: str) -> int | None:
     if best_appid is None or best_score < 0.3:
         return None
 
+    if len(_APPID_CACHE) >= 512:
+        _APPID_CACHE.pop(next(iter(_APPID_CACHE)))
     _APPID_CACHE[norm_title] = (best_appid, now)
     return best_appid
 
@@ -114,18 +116,11 @@ class SteamProvider(ArtworkProvider):
             return None
 
         db_entry = await touch_title(title)
-        if db_entry.get("lookup_failed"):
-            return None
-        override_logo = db_entry.get("logo_override_url")
-        if isinstance(override_logo, str) and override_logo:
-            return ArtworkResult(provider_name="steam", image_url=override_logo, confidence=1.0)
-        cached_cover = db_entry.get("cover_url")
-        if isinstance(cached_cover, str) and cached_cover:
-            return ArtworkResult(provider_name="steam", image_url=cached_cover, confidence=0.85)
+        if cached := await cached_game_cover(session, query, db_entry, "steam", 0.85):
+            return cached
 
         appid = await _steam_find_appid(session, title)
         if appid is None:
-            await update_title(title, lookup_failed=True)
             return None
 
         for template in _STEAM_IMAGE_TEMPLATES:
@@ -142,7 +137,7 @@ class SteamProvider(ArtworkProvider):
                 continue
 
             if image:
-                await update_title(title, cover_url=url, lookup_failed=False)
+                await update_title(title, steam_cover_url=url, cover_url=url, lookup_failed=False)
                 return ArtworkResult(
                     provider_name="steam",
                     image_url=url,
@@ -151,7 +146,6 @@ class SteamProvider(ArtworkProvider):
                     content_type=ct,
                 )
 
-        await update_title(title, lookup_failed=True)
         return None
 
 
@@ -218,7 +212,6 @@ class SteamGridDBProvider(ArtworkProvider):
 
         game_id = await self._find_game_id(session, title)
         if game_id is None:
-            await update_title(title, lookup_failed=True)
             return None
 
         logos_url = SGDB_LOGOS_URL.format(game_id=game_id)
@@ -245,12 +238,10 @@ class SteamGridDBProvider(ArtworkProvider):
 
         first = logos[0]
         if not isinstance(first, dict):
-            await update_title(title, lookup_failed=True)
             return None
 
         url = first.get("url")
         if not isinstance(url, str) or not url:
-            await update_title(title, lookup_failed=True)
             return None
 
         try:
@@ -263,10 +254,9 @@ class SteamGridDBProvider(ArtworkProvider):
             return None
 
         if not image:
-            await update_title(title, lookup_failed=True)
             return None
 
-        await update_title(title, cover_url=url, lookup_failed=False)
+        await update_title(title, logo_url=url)
         return ArtworkResult(
             provider_name="steamgriddb_logo",
             image_url=url,
@@ -281,14 +271,8 @@ class SteamGridDBProvider(ArtworkProvider):
             return None
 
         db_entry = await touch_title(title)
-        if db_entry.get("lookup_failed"):
-            return None
-        override_logo = db_entry.get("logo_override_url")
-        if isinstance(override_logo, str) and override_logo:
-            return ArtworkResult(provider_name="steamgriddb", image_url=override_logo, confidence=1.0)
-        cached_cover = db_entry.get("cover_url")
-        if isinstance(cached_cover, str) and cached_cover:
-            return ArtworkResult(provider_name="steamgriddb", image_url=cached_cover, confidence=0.92)
+        if cached := await cached_game_cover(session, query, db_entry, "steamgriddb", 0.92):
+            return cached
 
         headers = self._auth_headers
         game_id = await self._find_game_id(session, title)
@@ -331,17 +315,14 @@ class SteamGridDBProvider(ArtworkProvider):
 
         grids = grids_data.get("data") or []
         if not isinstance(grids, list) or not grids:
-            await update_title(title, lookup_failed=True)
             return None
 
         first = grids[0]
         if not isinstance(first, dict):
-            await update_title(title, lookup_failed=True)
             return None
 
         url = first.get("url")
         if not isinstance(url, str) or not url:
-            await update_title(title, lookup_failed=True)
             return None
 
         try:
@@ -354,10 +335,9 @@ class SteamGridDBProvider(ArtworkProvider):
             return None
 
         if not image:
-            await update_title(title, lookup_failed=True)
             return None
 
-        await update_title(title, cover_url=url, lookup_failed=False)
+        await update_title(title, steamgriddb_cover_url=url, cover_url=url, lookup_failed=False)
         return ArtworkResult(
             provider_name="steamgriddb",
             image_url=url,

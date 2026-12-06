@@ -75,7 +75,7 @@ class FanartTvProvider(ArtworkProvider):
                 resp.raise_for_status()
                 data: dict[str, Any] = await resp.json(**_JSON_KW)
         except Exception as err:
-            _LOGGER.debug("Fanart.tv TV fetch failed for TVDB=%s: %s", tvdb_id, err)
+            _LOGGER.debug("Fanart.tv TV fetch failed for TVDB=%s: %s", tvdb_id, type(err).__name__)
             return None
 
         if not isinstance(data, dict):
@@ -118,7 +118,7 @@ class FanartTvProvider(ArtworkProvider):
                 resp.raise_for_status()
                 data: dict[str, Any] = await resp.json(**_JSON_KW)
         except Exception as err:
-            _LOGGER.debug("Fanart.tv music fetch failed for MBID=%s: %s", mbid, err)
+            _LOGGER.debug("Fanart.tv music fetch failed for MBID=%s: %s", mbid, type(err).__name__)
             return None
 
         if not isinstance(data, dict):
@@ -149,7 +149,7 @@ class FanartTvProvider(ArtworkProvider):
                 resp.raise_for_status()
                 results: list[dict[str, Any]] = await resp.json(**_JSON_KW)
         except Exception as err:
-            _LOGGER.debug("TVMaze search failed for %r: %s", title, err)
+            _LOGGER.debug("TVMaze search failed for %r: %s", title, type(err).__name__)
             return None
 
         if not isinstance(results, list) or not results:
@@ -180,7 +180,7 @@ class FanartTvProvider(ArtworkProvider):
                 resp.raise_for_status()
                 payload: dict[str, Any] = await resp.json(**_JSON_KW)
         except Exception as err:
-            _LOGGER.debug("MusicBrainz artist lookup failed for %r: %s", artist, err)
+            _LOGGER.debug("MusicBrainz artist lookup failed for %r: %s", artist, type(err).__name__)
             return None
 
         artists = payload.get("artists") if isinstance(payload, dict) else None
@@ -200,7 +200,7 @@ class FanartTvProvider(ArtworkProvider):
                 ct = resp.headers.get("Content-Type", "image/jpeg")
                 image = await resp.read()
         except Exception as err:
-            _LOGGER.debug("Fanart.tv image download failed (%s): %s", url, err)
+            _LOGGER.debug("Fanart.tv image download failed (%s): %s", url, type(err).__name__)
             return None
 
         if not image:

@@ -1,14 +1,17 @@
 {
   "domain": "media_art_wrapper",
   "name": "Media Art Wrapper",
-  "version": "3.2.1",
-  "documentation": "https://github.com/Levtos/Media_Art_Wrapper",
-  "issue_tracker": "https://github.com/Levtos/Media_Art_Wrapper/issues",
+  "categories": [
+    "media_entertainment"
+  ],
   "codeowners": [
     "@Levtos"
   ],
   "config_flow": true,
-  "iot_class": "local_push",
   "dependencies": [],
-  "requirements": []
+  "documentation": "https://github.com/Levtos/Media_Art_Wrapper",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Levtos/Media_Art_Wrapper/issues",
+  "requirements": [],
+  "version": "3.2.2"
 }

@@ -102,7 +102,7 @@ class StashDBProvider(ArtworkProvider):
                 resp.raise_for_status()
                 payload = await resp.json(**_JSON_KW)
         except Exception as err:
-            _LOGGER.debug("StashDB GraphQL request failed: %s", err)
+            _LOGGER.debug("StashDB GraphQL request failed: %s", type(err).__name__)
             return None
 
         if not isinstance(payload, dict) or payload.get("errors"):

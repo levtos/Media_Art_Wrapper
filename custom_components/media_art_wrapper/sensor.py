@@ -29,7 +29,7 @@ class MediaCoverArtStatusSensor(CoordinatorEntity[CoverCoordinator], SensorEntit
         data: CoverData | None = self.coordinator.data
         if not data:
             return "idle"
-        if data.image:
+        if data.image and not data.fallback:
             return "ready"
         if data.track_key:
             return "not_found"
@@ -41,7 +41,7 @@ class MediaCoverArtStatusSensor(CoordinatorEntity[CoverCoordinator], SensorEntit
         return True
 
     @property
-    def extra_state_attributes(self) -> dict[str, str | int | None]:
+    def extra_state_attributes(self) -> dict[str, str | int | list[str] | None]:
         data: CoverData | None = self.coordinator.data
         source_state = self.coordinator.hass.states.get(self.coordinator.source_entity_id)
         return {
@@ -57,4 +57,6 @@ class MediaCoverArtStatusSensor(CoordinatorEntity[CoverCoordinator], SensorEntit
             "artwork_height": self.coordinator.artwork_height,
             "artwork_size": self.coordinator.artwork_size,
             "last_error": self.coordinator.last_error,
+            "artwork_diagnostics": list(data.artwork_diagnostics) if data else [],
+            "fallback": data.fallback if data else None,
         }

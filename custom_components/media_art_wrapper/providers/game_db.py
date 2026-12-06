@@ -13,7 +13,11 @@ import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any
+
+from ..helpers import artwork_failure, download_image
+from .base import ArtworkQuery, ArtworkResult
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,10 +63,9 @@ def _load_sync() -> dict[str, dict[str, Any]]:
 
 def _save_sync(data: dict[str, dict[str, Any]]) -> None:
     GAME_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    GAME_DB_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
+    pending = GAME_DB_PATH.with_suffix(".json.tmp")
+    pending.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    pending.replace(GAME_DB_PATH)
 
 
 async def _aio_load() -> dict[str, dict[str, Any]]:
@@ -70,7 +73,13 @@ async def _aio_load() -> dict[str, dict[str, Any]]:
 
 
 async def _aio_save(data: dict[str, dict[str, Any]]) -> None:
-    await asyncio.get_running_loop().run_in_executor(None, _save_sync, data)
+    write = asyncio.get_running_loop().run_in_executor(None, _save_sync, data)
+    try:
+        await asyncio.shield(write)
+    except asyncio.CancelledError:
+        # Keep the caller's lock until the worker has finished the atomic write.
+        await write
+        raise
 
 
 async def touch_title(title: str) -> dict[str, Any]:
@@ -109,3 +118,38 @@ async def get_title(title: str) -> dict[str, Any] | None:
         db = await _aio_load()
         entry = db.get(key)
         return dict(entry) if isinstance(entry, dict) else None
+
+
+_LEGACY_COVER_HOSTS = {
+    "igdb": ("igdb.com",),
+    "steamgriddb": ("steamgriddb.com",),
+    "steam": ("steamstatic.com", "akamaihd.net", "steamusercontent.com"),
+}
+
+
+async def cached_game_cover(
+    session, query: ArtworkQuery, entry: dict[str, Any], provider: str, confidence: float,
+) -> ArtworkResult | None:
+    override = entry.get("logo_override_url")
+    legacy = entry.get("cover_url")
+    cached = entry.get(f"{provider}_cover_url")
+    if not cached and isinstance(legacy, str):
+        try:
+            host = urlsplit(legacy).hostname or ""
+        except ValueError:
+            host = ""
+        if any(host == domain or host.endswith(f".{domain}") for domain in _LEGACY_COVER_HOSTS[provider]):
+            cached = legacy
+    for url, rating in ((override, 1.0), (cached, confidence)):
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            continue
+        try:
+            image, content_type = await download_image(session, url)
+        except Exception as err:
+            reason = "invalid_artwork_url" if getattr(err, "status", None) in (403, 404, 410) else artwork_failure(err)
+            query.record_failure(reason)
+            continue
+        if image:
+            return ArtworkResult(provider, url, rating, image, content_type)
+        query.record_failure("invalid_artwork_url")
+    return None

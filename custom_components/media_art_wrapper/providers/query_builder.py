@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 from .base import ArtworkQuery
@@ -127,6 +128,38 @@ def _strip_channel(name: str) -> str:
     return _RE_CHANNEL_SUFFIX.sub("", name).strip()
 
 
+_ARTIST_SEPARATOR = re.compile(r"\s+(?:&|and|feat\.?|featuring|ft\.?|with|×|x)\s+|,\s*", re.I)
+_FEATURE_SUFFIX = re.compile(r"\s*[\[(]?(?:feat\.|featuring|ft\.)\s+.*$", re.I)
+
+
+def music_text(value: str) -> str:
+    """Compare names across accent, case and punctuation differences."""
+    decomposed = unicodedata.normalize("NFKD", value.casefold())
+    return " ".join(
+        "".join(
+            char if char.isalnum() else " "
+            for char in decomposed
+            if not unicodedata.combining(char)
+        ).split()
+    )
+
+
+def music_title(value: str) -> str:
+    """Normalize a track title while keeping meaningful version information."""
+    return music_text(_FEATURE_SUFFIX.sub("", value))
+
+
+def music_artists_match(artist: str, credits: str) -> bool:
+    """Require the source artist or all source collaborators in the result."""
+    if not artist or not credits:
+        return False
+    if music_text(artist) == music_text(credits):
+        return True
+    expected = {music_text(part) for part in _ARTIST_SEPARATOR.split(artist)} - {""}
+    actual = {music_text(part) for part in _ARTIST_SEPARATOR.split(credits)} - {""}
+    return bool(expected) and expected <= actual
+
+
 def build_query(
     state_attrs: dict[str, Any],
     category: str,
@@ -136,8 +169,8 @@ def build_query(
 ) -> ArtworkQuery:
     raw_title = _raw(state_attrs.get("media_title"))
     clean_title = _clean(state_attrs.get("media_title"))
-    artist = _clean(state_attrs.get("media_artist"))
-    album = _clean(state_attrs.get("media_album_name"))
+    artist = _raw(state_attrs.get("media_artist"))
+    album = _raw(state_attrs.get("media_album_name"))
     content_type = state_attrs.get("media_content_type")
     app_name = _raw(state_attrs.get("app_name"))
     series_title = _clean(state_attrs.get("media_series_title"))

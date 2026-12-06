@@ -17,11 +17,7 @@ from typing import Any
 
 from ..const import (
     CATEGORY_AUTO,
-    CATEGORY_GAMING,
-    CATEGORY_MUSIC,
     CATEGORY_PROVIDERS,
-    CATEGORY_STREAMING,
-    CATEGORY_TV,
     CONF_AEBN_API_KEY,
     CONF_FANART_API_KEY,
     CONF_IGDB_CLIENT_ID,
@@ -35,6 +31,7 @@ from ..const import (
     CONF_TMDB_API_KEY,
     channel_in_epg_list,
 )
+from ..helpers import artwork_failure, download_image
 from .base import ArtworkProvider, ArtworkQuery, ArtworkResult
 from .aebn import AEBNProvider
 from .battlenet import BattleNetProvider
@@ -140,54 +137,54 @@ async def resolve_cover(
     list (case-insensitive) instead of the hardcoded default.
     """
     opts = options or {}
-    # TV: private/commercial channels → return channel_icon directly, skip API lookups
-    if query.category == "tv" and query.channel_name:
-        raw_channel = (query.channel_name or "").strip()
-        if raw_channel and not channel_in_epg_list(raw_channel, opts):
-            if query.channel_icon:
-                _LOGGER.debug(
-                    "Private channel %r — returning channel_icon directly (no API call)",
-                    raw_channel,
-                )
-                return ArtworkResult(
-                    provider_name="channel_icon",
-                    image_url=query.channel_icon,
-                    confidence=0.5,
-                    image=None,
-                    content_type="image/jpeg",
-                )
-            _LOGGER.debug("Private channel %r has no channel_icon, falling through to providers", raw_channel)
+    # A configured channel icon is the artwork for channels outside the EPG list.
+    if query.category == "tv" and query.channel_name and query.channel_icon:
+        if not channel_in_epg_list(query.channel_name, opts):
+            result = ArtworkResult("channel_icon", query.channel_icon, 0.5)
+            if await ensure_image(session, query, result):
+                return result
 
     best: ArtworkResult | None = None
     for provider in providers:
         try:
             result = await provider.fetch(session, query)
         except Exception as err:
-            _LOGGER.debug(
-                "Provider %s raised an exception: %s",
-                type(provider).__name__,
-                err,
-            )
+            reason = artwork_failure(err)
+            query.record_failure(reason)
+            _LOGGER.debug("Artwork provider %s failed (%s)", type(provider).__name__, reason)
             continue
 
-        if result is None:
+        if result is None or (best is not None and result.confidence <= best.confidence):
             continue
-
-        if best is None or result.confidence > best.confidence:
+        if await ensure_image(session, query, result):
             best = result
-
-        # Perfect match — no later provider can improve on confidence=1.0
-        if best.confidence >= 1.0:
-            break
+            if best.confidence >= 1.0:
+                break
 
     if best is not None:
-        _LOGGER.debug(
-            "Artwork resolved by %r (url=%s, confidence=%.2f)",
-            best.provider_name,
-            best.image_url,
-            best.confidence,
-        )
-        return best
+        _LOGGER.debug("Artwork resolved by %s (confidence=%.2f)", best.provider_name, best.confidence)
+    elif not query.failures:
+        query.record_failure("no_match")
+    return best
 
-    _LOGGER.debug("No provider returned artwork for query: title=%r artist=%r", query.title, query.artist)
-    return None
+
+async def ensure_image(session, query: ArtworkQuery, result: ArtworkResult) -> bool:
+    """Verify URL-only results before returning them ahead of other providers."""
+    if result.image and result.content_type.startswith("image/"):
+        return True
+    if not result.image_url or not result.image_url.startswith(("http://", "https://")):
+        query.record_failure("invalid_artwork_url")
+        return False
+
+    try:
+        result.image, result.content_type = await download_image(session, result.image_url)
+    except Exception as err:
+        if getattr(err, "status", None) in (400, 403, 404, 410):
+            query.record_failure("invalid_artwork_url")
+        else:
+            query.record_failure(artwork_failure(err))
+        return False
+
+    if not result.image:
+        query.record_failure("invalid_artwork_url")
+    return bool(result.image)

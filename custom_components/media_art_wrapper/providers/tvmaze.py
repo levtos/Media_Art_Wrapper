@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import logging
 import re
+from time import monotonic
 from typing import Any
 
+from ..helpers import artwork_failure
 from .base import ArtworkProvider, ArtworkQuery, ArtworkResult
 from .epg_base import _episode_image_url, get_schedule_program
 
@@ -22,9 +24,8 @@ _JSON_KW = {"content_type": None}
 
 # Module-level caches
 _oerr_image_cache: list[str] | None = None
-# Search result cache keyed by query term — prevents duplicate API calls when
-# both _tvmaze_show_id and _tvmaze_show_image are invoked for the same term.
-_show_search_cache: dict[str, list[Any]] = {}
+# Recent successful responses; definitive empty results expire sooner.
+_show_search_cache: dict[str, tuple[float, list[Any]]] = {}
 _SHOW_SEARCH_CACHE_MAX = 128
 
 _RE_NON_ALNUM = re.compile(r"[^a-z0-9]+")
@@ -59,48 +60,22 @@ def _names_overlap(a: str, b: str) -> bool:
 
 async def _tvmaze_search_shows(session, term: str) -> list[Any]:
     """Return the raw TVMaze show-search response for *term*, cached per term."""
-    if term in _show_search_cache:
-        return _show_search_cache[term]
-    try:
-        async with session.get(
-            TVMAZE_SEARCH_URL, params={"q": term}, timeout=10
-        ) as resp:
-            resp.raise_for_status()
-            results = await resp.json(**_JSON_KW)
-    except Exception as err:
-        _LOGGER.debug("TVMaze show search failed for %r: %s", term, err)
-        results = []
+    if cached := _show_search_cache.get(term):
+        expires, results = cached
+        if expires > monotonic():
+            return results
+        _show_search_cache.pop(term)
 
+    async with session.get(TVMAZE_SEARCH_URL, params={"q": term}, timeout=8) as response:
+        response.raise_for_status()
+        results = await response.json(**_JSON_KW)
     if not isinstance(results, list):
-        results = []
+        raise ValueError("Invalid TVMaze search response")
 
     if len(_show_search_cache) >= _SHOW_SEARCH_CACHE_MAX:
         _show_search_cache.pop(next(iter(_show_search_cache)))
-    _show_search_cache[term] = results
+    _show_search_cache[term] = (monotonic() + (3600 if results else 60), results)
     return results
-
-
-async def _tvmaze_show_image(session, term: str) -> str | None:
-    results = await _tvmaze_search_shows(session, term)
-    if not results:
-        return None
-
-    best = results[0]
-    if not isinstance(best, dict):
-        return None
-    show = best.get("show")
-    if not isinstance(show, dict):
-        return None
-
-    show_name = str(show.get("name") or "")
-    if not _names_overlap(term, show_name):
-        return None
-
-    image_data = show.get("image")
-    if not isinstance(image_data, dict):
-        return None
-    url = image_data.get("original") or image_data.get("medium")
-    return str(url) if isinstance(url, str) and url else None
 
 
 # ---------------------------------------------------------------------------
@@ -385,31 +360,21 @@ class TVMazeProvider(ArtworkProvider):
 
         # 2. TVMaze show search (+ episodesbydate when subtitle_hint available) -
         if not artwork_url:
-            subtitle = (query.subtitle_hint or "").strip()
-            if subtitle:
-                # Try to get episode-specific image via episodesbydate
-                from datetime import date as _date
-                today_str = _date.today().isoformat()
-                show_id, show_img = await _tvmaze_show_id(session, effective_search)
-                if show_id is not None:
-                    ep = await _tvmaze_episode_by_date(session, show_id, today_str)
-                    if ep:
-                        ep_img = _episode_image_url(ep)
-                        if ep_img:
-                            artwork_url = ep_img
-                            provider_name = "tv_tvmaze_episode"
-                            _LOGGER.debug(
-                                "TVMaze episodesbydate hit: show_id=%s today=%s img=%s",
-                                show_id, today_str, ep_img,
-                            )
-                    if not artwork_url and show_img:
-                        # Episode found but no image → use show poster
-                        artwork_url = show_img
-                        provider_name = "tv_tvmaze"
-            if not artwork_url:
-                artwork_url = await _tvmaze_show_image(session, effective_search)
-                if artwork_url:
-                    provider_name = "tv_tvmaze"
+            try:
+                show_id, show_image = await _tvmaze_show_id(session, effective_search)
+            except Exception as err:
+                query.record_failure(artwork_failure(err))
+                show_id, show_image = None, None
+            if show_id is not None and (query.subtitle_hint or "").strip():
+                from datetime import date
+
+                episode = await _tvmaze_episode_by_date(session, show_id, date.today().isoformat())
+                if episode and (episode_image := _episode_image_url(episode)):
+                    artwork_url = episode_image
+                    provider_name = "tv_tvmaze_episode"
+            if not artwork_url and show_image:
+                artwork_url = show_image
+                provider_name = "tv_tvmaze"
 
         # 3. Channel logo lookup ---------------------------------------------
         if not artwork_url and title:

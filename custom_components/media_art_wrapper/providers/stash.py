@@ -155,7 +155,7 @@ class StashProvider(ArtworkProvider):
                     if isinstance(data, dict):
                         return data
             except Exception as err:
-                _LOGGER.debug("Stash GraphQL failed (attempt %s): %s", attempt + 1, err)
+                _LOGGER.debug("Stash GraphQL failed (attempt %s): %s", attempt + 1, type(err).__name__)
             if attempt == 0:
                 await asyncio.sleep(0.2)
         return None
@@ -164,7 +164,7 @@ class StashProvider(ArtworkProvider):
         try:
             await self._post_graphql(session, GENERATE_SCREENSHOT_MUTATION, {"id": scene_id})
         except Exception as err:
-            _LOGGER.debug("Stash screenshot generation call failed: %s", err)
+            _LOGGER.debug("Stash screenshot generation call failed: %s", type(err).__name__)
 
     def _pick_fallback(self, scene: dict[str, Any]) -> str | None:
         for performer in scene.get("performers") or []:

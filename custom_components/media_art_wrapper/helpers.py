@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import base64
 import os
+from functools import lru_cache
+
+from aiohttp import ClientError
 
 from homeassistant.components.media_player import MediaPlayerState
 from homeassistant.core import HomeAssistant
@@ -28,7 +31,6 @@ _SERVICE_LOGO_MAP: dict[str, str] = {
     "spotify":          "spotify",
     "tidal":            "tidal",
     "youtube music":    "youtube_music",
-    "amazon music":     "amazon_music",
     # Video streaming
     "netflix":          "netflix",
     "disney+":          "disney_plus",
@@ -48,6 +50,7 @@ _SERVICE_LOGO_MAP: dict[str, str] = {
 }
 
 
+@lru_cache(maxsize=32)
 def service_logo(app_name: str) -> bytes | None:
     """Return PNG bytes for a known streaming service, or None.
 
@@ -64,6 +67,27 @@ def service_logo(app_name: str) -> bytes | None:
             return f.read()
     except OSError:
         return None
+
+
+async def download_image(session, url: str) -> tuple[bytes | None, str]:
+    """Download a nonempty image or report an HTTP/network error to the caller."""
+    async with session.get(url, timeout=5) as response:
+        response.raise_for_status()
+        content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
+        if content_type.startswith("image/"):
+            return await response.read() or None, content_type
+    return None, "image/png"
+
+
+def artwork_failure(err: Exception) -> str:
+    status = getattr(err, "status", None)
+    if status == 429:
+        return "rate_limited"
+    if status is not None:
+        return "api_error"
+    if isinstance(err, (ClientError, TimeoutError, OSError)):
+        return "provider_unreachable"
+    return "api_error"
 
 
 def source_name(source_entity_id: str) -> str:
