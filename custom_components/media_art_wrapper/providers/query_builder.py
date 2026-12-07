@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from typing import Any
+from urllib.parse import urlsplit
 
 from .base import ArtworkQuery
 
@@ -149,6 +150,56 @@ def music_title(value: str) -> str:
     return music_text(_FEATURE_SUFFIX.sub("", value))
 
 
+# Music Assistant and similar sources address stations as ``<provider>://radio/<id>``.
+_RE_RADIO_CONTENT_ID = re.compile(r"^[\w.+-]+://radio/", re.I)
+# Station directories whose images are station logos, never song covers.
+_RADIO_IMAGE_HOSTS = (
+    "tunein.com", "radiotime.com", "radio-browser.info", "radio-assets.com",
+    "radio.net", "radio.de", "laut.fm",
+)
+_RE_DOMAIN_LIKE = re.compile(r"^[^\s/]+\.(?:de|fm|com|net|org|radio|at|ch|eu|uk|io)$", re.I)
+# ICY metadata decorations that are not part of the recording title.
+_RE_RADIO_DECORATION = re.compile(
+    r"\s*[\[(][^\])]*\b(?:radio|edit|remaster(?:ed)?|version|mono|stereo|single|album|explicit|clean)\b[^\])]*[\])]"
+    r"|\s+[-–]\s+(?:\d{4}\s+)?(?:remaster(?:ed)?|radio edit|single version|album version|mono|stereo)\b.*$",
+    re.I,
+)
+_RE_ICY_SPLIT = re.compile(r"\s+[-–]\s+")
+
+
+def is_radio_source(state_attrs: dict[str, Any]) -> bool:
+    """Recognize radio streams independent of a specific station or provider."""
+    content_id = state_attrs.get("media_content_id")
+    if isinstance(content_id, str) and _RE_RADIO_CONTENT_ID.match(content_id.strip()):
+        return True
+    if str(state_attrs.get("media_content_type") or "").strip().lower() == "radio":
+        return True
+    for key in ("entity_picture", "media_image_url"):
+        url = state_attrs.get(key)
+        host = urlsplit(url).hostname if isinstance(url, str) else None
+        if host and any(host == domain or host.endswith("." + domain) for domain in _RADIO_IMAGE_HOSTS):
+            return True
+    album = _raw(state_attrs.get("media_album_name"))
+    return bool(album and ("://" in album or _RE_DOMAIN_LIKE.match(album)))
+
+
+def radio_title(value: str | None) -> str | None:
+    """Remove ICY decorations such as "(Radio Edit)" or "- Remastered 2011"."""
+    if not value:
+        return value
+    cleaned = _RE_SPACES.sub(" ", _RE_RADIO_DECORATION.sub("", value)).strip()
+    return cleaned or value
+
+
+def radio_artist_variants(artist: str | None) -> list[str | None]:
+    """Return the full artist credit first and the main artist second."""
+    if not artist:
+        return [artist]
+    main = _FEATURE_SUFFIX.sub("", artist)
+    main = _ARTIST_SEPARATOR.split(main, maxsplit=1)[0].strip()
+    return list(dict.fromkeys(part for part in (artist, main) if part))
+
+
 def music_artists_match(artist: str, credits: str) -> bool:
     """Require the source artist or all source collaborators in the result."""
     if not artist or not credits:
@@ -180,8 +231,19 @@ def build_query(
     original = raw_title if (raw_title and raw_title != clean_title) else None
     title_candidates: list[str] = []
     subtitle_hint = ""
+    is_radio = category == "music" and is_radio_source(state_attrs)
 
-    if category == "streaming":
+    if is_radio:
+        # The album of a stream is the station name and must not narrow the lookup.
+        album = None
+        # ICY streams often send "Artist - Title" as the title without an artist.
+        if not artist and raw_title and len(parts := _RE_ICY_SPLIT.split(radio_title(raw_title), maxsplit=1)) == 2:
+            artist = _raw(parts[0])
+            raw_title = _raw(parts[1])
+            clean_title = _clean(parts[1])
+        title = radio_title(clean_title)
+        original = raw_title if (raw_title and raw_title != title) else None
+    elif category == "streaming":
         artist = None
         if content_type == "episode" and series_title and not title:
             title = series_title
@@ -224,4 +286,5 @@ def build_query(
         channel_name=app_name or "",
         channel_icon=str(state_attrs.get("channel_icon") or ""),
         epg_full_lookup_channels=epg_full_lookup_channels or set(),
+        is_radio=is_radio,
     )
