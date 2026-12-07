@@ -12,7 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import aiohttp_client
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
@@ -68,7 +68,7 @@ from .providers.hierarchy import (
     maybe_apply_badge_bytes,
     resolve_hierarchy,
 )
-from .providers.query_builder import build_query
+from .providers.query_builder import build_query, radio_artist_variants
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,12 +86,15 @@ _SCENARIO_CATEGORIES = {
     SCENARIO_TV_OUT_OF_LIST: CATEGORY_TV,
 }
 _CONTENT_CATEGORIES = {
-    "music": CATEGORY_MUSIC, "audio": CATEGORY_MUSIC, "track": CATEGORY_MUSIC,
+    "music": CATEGORY_MUSIC, "audio": CATEGORY_MUSIC, "track": CATEGORY_MUSIC, "radio": CATEGORY_MUSIC,
     "movie": CATEGORY_STREAMING, "tvshow": CATEGORY_STREAMING, "episode": CATEGORY_STREAMING,
     "game": CATEGORY_GAMING, "channel": CATEGORY_TV, "tv": CATEGORY_TV,
 }
 _AUDIO_CACHE_AGE = 300
 _AUDIO_NEGATIVE_CACHE_AGE = 30
+# One retry of a station-logo fallback, after its negative cache entry expired.
+_RADIO_RETRY_DELAY = _AUDIO_NEGATIVE_CACHE_AGE + 5
+FALLBACK_STATION_LOGO = "station_logo"
 _MAX_AUDIO_ENTRIES = 4
 _MAX_CACHED_IMAGE = 4 * 1024 * 1024
 
@@ -145,6 +148,8 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
         self._generation = 0
         self._refresh_task: asyncio.Task | None = None
         self._audio_cache: dict[tuple, tuple[float, CoverData]] = {}
+        self._radio_retry_unsub: Any | None = None
+        self._radio_retry_key: str | None = None
         self._options = {**entry.data, **entry.options}
         self._update_from_entry(entry)
 
@@ -217,6 +222,7 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
             self._refresh_task.cancel()
             await asyncio.gather(self._refresh_task, return_exceptions=True)
             self._refresh_task = None
+        self._cancel_radio_retry()
         self._audio_cache.clear()
 
     @callback
@@ -340,18 +346,26 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
             self._audio_cache.pop(audio_key)
 
         result = None
-        if category != CATEGORY_GAMING:
+        # A radio image is the station logo: look up the song first, keep the logo as fallback.
+        radio = query.is_radio
+        if category != CATEGORY_GAMING and not radio:
             result = await self._resolve_native(query, native_urls, local_picture, badge)
-        if result is None and (query.title or scenario.scenario != SCENARIO_FALLBACK):
-            try:
-                result = await resolve_hierarchy(
-                    session=self._session, scenario=scenario, query=query, options=opts,
-                    app_name=app_name, fallback_category=category, badge_game_title=badge,
-                )
-            except Exception as err:
-                reason = artwork_failure(err)
-                query.record_failure(reason)
-                _LOGGER.debug("Artwork resolution failed (%s)", reason)
+        if radio and not (query.artist and query.title):
+            query.record_failure("missing_metadata")
+        elif result is None and (query.title or scenario.scenario != SCENARIO_FALLBACK):
+            for artist in radio_artist_variants(query.artist) if radio else [query.artist]:
+                attempt = query if artist == query.artist else replace(query, artist=artist)
+                try:
+                    result = await resolve_hierarchy(
+                        session=self._session, scenario=scenario, query=attempt, options=opts,
+                        app_name=app_name, fallback_category=category, badge_game_title=badge,
+                    )
+                except Exception as err:
+                    reason = artwork_failure(err)
+                    query.record_failure(reason)
+                    _LOGGER.debug("Artwork resolution failed (%s)", reason)
+                if result is not None:
+                    break
         elif result is None:
             query.record_failure("missing_metadata")
 
@@ -359,10 +373,15 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
             result = await self._resolve_native(query, native_urls, local_picture, None) or result
 
         fallback = None
+        if result is None and radio:
+            if result := await self._resolve_native(query, native_urls, local_picture, badge):
+                result.provider_name = result.provider_name.replace("native", FALLBACK_STATION_LOGO, 1)
+                fallback = FALLBACK_STATION_LOGO
+                query.record_failure("radio_station_logo")
         if result is None:
             result = await self._resolve_fallback(query, app_name)
             fallback = result.provider_name
-        elif result.provider_name in {"service_logo", "channel_icon"}:
+        elif fallback is None and result.provider_name in {"service_logo", "channel_icon"}:
             fallback = result.provider_name
 
         data = CoverData(
@@ -374,12 +393,38 @@ class CoverCoordinator(DataUpdateCoordinator[CoverData]):
         )
         if use_cache and generation == self._generation and data.image:
             ttl = _AUDIO_CACHE_AGE if fallback is None else _AUDIO_NEGATIVE_CACHE_AGE
-            if len(data.image) <= _MAX_CACHED_IMAGE and (not fallback or query.failures == {"no_match"}):
+            definitive_miss = query.failures - {"radio_station_logo"} == {"no_match"}
+            if len(data.image) <= _MAX_CACHED_IMAGE and (not fallback or definitive_miss):
                 self._audio_cache.pop(audio_key, None)
                 if len(self._audio_cache) >= _MAX_AUDIO_ENTRIES:
                     self._audio_cache.pop(next(iter(self._audio_cache)))
                 self._audio_cache[audio_key] = (monotonic() + ttl, data)
+        if generation == self._generation:
+            if fallback == FALLBACK_STATION_LOGO:
+                self._schedule_radio_retry(track_key)
+            else:
+                self._radio_retry_key = None
         return data
+
+    @callback
+    def _schedule_radio_retry(self, track_key: str | None) -> None:
+        """Retry a station-logo fallback once per track after the negative cache expires."""
+        if track_key is None or track_key == self._radio_retry_key:
+            return
+        self._cancel_radio_retry()
+        self._radio_retry_key = track_key
+        self._radio_retry_unsub = async_call_later(self.hass, _RADIO_RETRY_DELAY, self._radio_retry)
+
+    @callback
+    def _radio_retry(self, _now: datetime) -> None:
+        self._radio_retry_unsub = None
+        self._schedule_refresh()
+
+    @callback
+    def _cancel_radio_retry(self) -> None:
+        if self._radio_retry_unsub is not None:
+            self._radio_retry_unsub()
+            self._radio_retry_unsub = None
 
     async def _resolve_native(
         self, query: ArtworkQuery, urls: tuple[str, ...], local_picture: bool, badge: str | None

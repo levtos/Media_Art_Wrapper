@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.2.3 (2026-12-07)
+
+- Radiosender werden erkannt, auch über Music Assistant. Das Bild des Senders gilt dort als Senderlogo und nicht mehr als Songcover.
+- Bei Radio sucht der Wrapper das Songcover mit Künstler und Titel. Der Sendername wird nicht mehr als Album verwendet.
+- Radiotitel werden bereinigt, zum Beispiel „Radio Edit“ oder „Remastered“. Bei mehreren Künstlern folgt ein zweiter Versuch mit dem Hauptkünstler.
+- Ohne Treffer zeigt der Wrapper das Senderlogo. Der Statussensor meldet dann `fallback: station_logo` und den Grund in `artwork_diagnostics`.
+- Ein Senderlogo bleibt nur kurz im Cache. Nach Ablauf sucht der Wrapper einmal erneut, beim nächsten Titel sofort.
+
 ## 3.2.2 (2026-12-06)
 
 - Fehlerhafte native Bild-URLs geben die Suche für weitere Artwork-Anbieter frei. Der Musikabgleich berücksichtigt gemeinsame Künstlerangaben, Singles und Versionen.

@@ -29,6 +29,8 @@ class ArtworkQuery:
 
     country: str | None = None
     failures: set[str] = field(default_factory=set)
+    # Radio/stream source: native image is the station logo, album is the station name.
+    is_radio: bool = False
 
     def record_failure(self, reason: str) -> None:
         self.failures.add(reason)
